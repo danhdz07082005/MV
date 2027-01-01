@@ -2,24 +2,40 @@
   'use strict';
 
   const D = window.MV_DATA;
-  const cv = document.getElementById('stage');
+  let cv = document.getElementById('stage');
   // Offscreen 2D buffers: sceneA = composed frame, sceneB = crossfade target
   const sceneA = document.createElement('canvas');
   const g = sceneA.getContext('2d', { alpha: false });
   const sceneB = document.createElement('canvas');
   const bg = sceneB.getContext('2d', { alpha: false });
 
-  // Zero-dep Native WebGL2 Optical Post-Processing (Bloom + Halation + Anamorphic Flare + Bass CA + 35mm Grain)
+  // Mobile/in-app browsers (iOS Safari, Android WebView, Zalo/Messenger) suffer from WebGL2
+  // texImage2D(2DCanvas) context loss & half-viewport clipping — use direct 2D on mobile, WebGL2 on desktop!
+  const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900);
+
   let gl = null, glProg = null, glTex = null, glUni = null, fallback2d = null;
+  function switchTo2DFallback() {
+    gl = null; glProg = null; glTex = null; glUni = null;
+    // HTML5 spec forbids calling getContext('2d') on a canvas that already acquired 'webgl2'; swap element!
+    const fresh = cv.cloneNode(false);
+    cv.parentNode.replaceChild(fresh, cv);
+    cv = fresh;
+    fallback2d = cv.getContext('2d', { alpha: false });
+  }
+
   function initGL() {
+    if (isMobile) { fallback2d = cv.getContext('2d', { alpha: false }); return; }
     gl = cv.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
     if (!gl) { fallback2d = cv.getContext('2d', { alpha: false }); return; }
+    cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); switchTo2DFallback(); resize(); });
+
     const vsSrc = `#version 300 es
+      in vec2 aPos;
       out vec2 vUv;
       void main() {
-        vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-        vUv = p;
-        gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
       }`;
     const fsSrc = `#version 300 es
       precision mediump float;
@@ -41,7 +57,6 @@
         vec2 dc = vUv - 0.5;
         float r2 = dot(dc, dc);
 
-        // Subtle 808 bass-reactive radial chromatic aberration (sharp center, optical split at edges)
         vec2 ca = dc * (0.001 + uBass * 0.0055) * r2;
         vec3 base = vec3(
           texture(uTex, clamp(vUv + ca, 0.0, 1.0)).r,
@@ -49,12 +64,12 @@
           texture(uTex, clamp(vUv - ca, 0.0, 1.0)).b
         );
 
-        // 8-tap optical bloom + warm 35mm halation
         vec3 bloom = vec3(0.0);
-        const vec2 dirs[8] = vec2[8](
-          vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
-          vec2(0.707, 0.707), vec2(-0.707, 0.707), vec2(0.707, -0.707), vec2(-0.707, -0.707)
-        );
+        vec2 dirs[8];
+        dirs[0] = vec2(1.0, 0.0); dirs[1] = vec2(-1.0, 0.0);
+        dirs[2] = vec2(0.0, 1.0); dirs[3] = vec2(0.0, -1.0);
+        dirs[4] = vec2(0.707, 0.707); dirs[5] = vec2(-0.707, 0.707);
+        dirs[6] = vec2(0.707, -0.707); dirs[7] = vec2(-0.707, -0.707);
         for (int i = 0; i < 8; i++) {
           vec3 s1 = texture(uTex, clamp(vUv + dirs[i] * px * 3.5, 0.0, 1.0)).rgb;
           vec3 s2 = texture(uTex, clamp(vUv + dirs[i] * px * 9.5, 0.0, 1.0)).rgb;
@@ -62,7 +77,6 @@
           float b2 = max(0.0, dot(s2, vec3(0.299, 0.587, 0.114)) - 0.52);
           bloom += s1 * b1 * 0.095 + s2 * b2 * 0.065;
         }
-        // Subtle horizontal anamorphic lens flare on peak highlights
         vec3 flare = vec3(0.0);
         for (int k = 1; k <= 3; k++) {
           float fk = float(k);
@@ -71,11 +85,8 @@
           flare += max(vec3(0.0), fl - 0.72) * (0.14 / fk) + max(vec3(0.0), fr - 0.72) * (0.14 / fk);
         }
 
-        // Warm halation tint on bloom + filmic S-curve contrast
         vec3 col = base + bloom * vec3(1.18, 1.02, 0.92) + flare * vec3(1.1, 0.96, 0.85);
         col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
-
-        // Soft cinema vignette + animated 35mm film grain
         col *= 1.0 - r2 * 0.42;
         float grain = (hash(vUv * uRes + fract(uTime * 23.7)) - 0.5) * 0.024;
         col = clamp(col + grain, 0.0, 1.0);
@@ -84,22 +95,32 @@
     const mk = (type, src) => {
       const sh = gl.createShader(type);
       gl.shaderSource(sh, src); gl.compileShader(sh);
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl = null; return null; }
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return null;
       return sh;
     };
     const vs = mk(gl.VERTEX_SHADER, vsSrc), fs = mk(gl.FRAGMENT_SHADER, fsSrc);
-    if (!vs || !fs) { fallback2d = cv.getContext('2d', { alpha: false }); return; }
+    if (!vs || !fs) { switchTo2DFallback(); return; }
     glProg = gl.createProgram();
     gl.attachShader(glProg, vs); gl.attachShader(glProg, fs); gl.linkProgram(glProg);
-    if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) { gl = null; fallback2d = cv.getContext('2d', { alpha: false }); return; }
+    if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) { switchTo2DFallback(); return; }
     gl.useProgram(glProg);
+    // Explicit VBO fullscreen quad for full driver compatibility
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(glProg, 'aPos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
     glTex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.uniform1i(gl.getUniformLocation(glProg, 'uTex'), 0);
     glUni = {
       res: gl.getUniformLocation(glProg, 'uRes'),
       time: gl.getUniformLocation(glProg, 'uTime'),
@@ -138,11 +159,15 @@
   }
 
   function resize() {
-    // shortcut: cap DPR at 1.75 so WebGL2 texture upload stays 60fps on mobile; raise if 4K export needed
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-    const rw = Math.max(1, window.innerWidth), rh = Math.max(1, window.innerHeight);
-    cv.width = sceneA.width = sceneB.width = Math.round(rw * dpr);
-    cv.height = sceneA.height = sceneB.height = Math.round(rh * dpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75);
+    const vv = window.visualViewport;
+    const rw = Math.max(1, Math.round(vv ? vv.width : (document.documentElement.clientWidth || window.innerWidth)));
+    const rh = Math.max(1, Math.round(vv ? vv.height : (document.documentElement.clientHeight || window.innerHeight)));
+    const pw = Math.round(rw * dpr), ph = Math.round(rh * dpr);
+    if (cv.width !== pw || cv.height !== ph) {
+      cv.width = sceneA.width = sceneB.width = pw;
+      cv.height = sceneA.height = sceneB.height = ph;
+    }
     if (gl) gl.viewport(0, 0, cv.width, cv.height);
     const a = rw / rh;
     P = a < 1;
@@ -150,7 +175,19 @@
     else { H = 720; W = 720 * a; }
     SC = cv.width / W;
   }
+  function scheduleResize() {
+    resize();
+    setTimeout(resize, 150);
+    setTimeout(resize, 400);
+  }
   window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', scheduleResize);
+  if (screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener('change', scheduleResize);
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', resize);
+  }
 
   const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
   const seg = (t, a, b) => clamp((t - a) / (b - a));
@@ -1324,16 +1361,22 @@
 
     if (started) drawLyrics(t);
 
-    // Output through WebGL2 optical cinema shader (or 2D fallback)
+    // Output through WebGL2 optical cinema shader (desktop) or direct 2D canvas (mobile / fallback)
     if (gl && glProg) {
+      gl.viewport(0, 0, cv.width, cv.height);
+      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, glTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sceneA);
       gl.uniform2f(glUni.res, cv.width, cv.height);
       gl.uniform1f(glUni.time, t);
       gl.uniform1f(glUni.bass, bass);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     } else if (fallback2d) {
-      fallback2d.drawImage(sceneA, 0, 0);
+      // Soft cinema vignette on 2D mobile/fallback path
+      const v = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.36, W / 2, H / 2, Math.max(W, H) * 0.78);
+      v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.45)');
+      g.fillStyle = v; g.fillRect(0, 0, W, H);
+      fallback2d.drawImage(sceneA, 0, 0, cv.width, cv.height);
     }
   }
 
@@ -1366,6 +1409,7 @@
     started = true;
     startScreen.classList.add('hidden');
     endScreen.classList.add('hidden');
+    resize();
     try { await audio.play(); } catch {}
     syncPlayUI();
   }
