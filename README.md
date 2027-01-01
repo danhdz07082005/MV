@@ -1,21 +1,12 @@
-# Thành Đô — GUrbane | Kinetic Music Video
+# Thành Đô — GUrbane | Director's Cut MV (3:22)
 
-Web MV tương tác độc bản cho ca khúc **Thành Đô (GUrbane)** — thuần HTML5 Canvas 2D + Web Audio API, 60fps, không dùng thư viện ngoài, deploy trực tiếp lên GitHub Pages.
+Phim ngắn / MV hoạt họa **HTML5 Canvas 2D thuần + Web Audio API FFT** cho ca khúc **Thành Đô (GUrbane — Drill)**, 20 phân cảnh nối tiếp xuyên suốt 3:22, không thư viện ngoài, chạy mượt trên Desktop & Mobile và deploy thẳng lên GitHub Pages.
 
-## Điểm nổi bật
-- **55 câu hát gốc khớp từng nhịp thở (`0:00 → 3:22`)** với Kinetic Lyric Engine lấy cảm hứng từ JIZURA (sáng dần từng từ theo tiến độ giọng hát, micro-drift liên tục, 4 phong cách `slice` / `punch` / `gravity` / `float`).
-- **9 thế giới hình tượng riêng của Thành Đô** (không sao chép motif bài khác):
-  1. Phố bokeh trăm ngàn sắc màu rút về đơn sắc (`một màu cô đơn`).
-  2. Khóa đồng hồ thiên văn chấp niệm (`khóa trái con tim`) + xoáy bụi ký ức.
-  3. Đại lộ 4 lớp parallax: hàng cây thu thưa dần, lá rơi, hoàng hôn tắt dần sang đêm đèn đường.
-  4. Những trang thư ký ức tụ lại rồi tan trong mưa (`chuyện hợp rồi lại tan`).
-  5. Đường hầm ánh sáng phối cảnh 3D theo nhịp Drill 808.
-  6. Sóng âm sông đêm Thành Đô + mưa bullet-time đóng băng trước cú drop.
-  7. Cú nén trọng lực `"Nặng hơn cả yêu là THƯƠNG"` kèm sóng xung kích vàng.
-  8. Bridge mây hoàng hôn mở lối & đường chân trời tách đôi 2 ngả (`giấc mơ đã khác`).
-  9. Bình minh crane-up trên phố cũ.
-- **Chuyển cảnh 2 lớp mượt `0.85s`** (`whipZoom`, `lightLeak`, `iris`, `crossfade`) + camera breathing êm + tách 2 dải beat 808 Kick & Snare.
+## Điểm nổi bật (Production Blueprint v4)
+- **Đạo cụ xuyên suốt — Chiếc Ô Trong Suốt & Dải Ruy-Băng Vàng Hổ Phách (`#F2B84B`):** Quá khứ anh nghiêng ô che em (vai trái ướt) → hiện tại vô thức nghiêng ô sang khoảng trống → Bridge ngã tư đèn đỏ anh **tự dựng thẳng ô về `0°`** trong mưa → Outro mưa ngớt anh **khép ô bước vào bình minh**, dải ruy-băng vàng vẫn buộc nguyên trên cán ô.
+- **Ổ khóa đồng Cầu An Thuận tiến triển 4 giai đoạn:** Tự tay bấm khóa & nắm chìa (`0:15`) → rỉ sét theo thời gian (`1:09`) → rạn nứt sáng rực dưới mưa (`2:04`) → buông chìa khóa tại ngã tư đèn đỏ (`2:28`).
+- **Tạo hình Silhouette nghệ thuật + Rule of Thirds Kinetic Lyrics:** 55 câu hát gốc khớp từng giây `audio.m4a`, sáng dần từng từ theo nhịp hát & nảy nhẹ theo Sub-bass 808 (40–90Hz), không bao giờ đè lên nhân vật.
 
 ## Điều khiển
-- Bấm **BẮT ĐẦU** để chạy nhạc và MV.
+- Bấm **BẮT ĐẦU** để phát nhạc và MV.
 - Phím tắt: `Space` (phát/tạm dừng), `M` (tắt/bật tiếng), `F` (toàn màn hình).

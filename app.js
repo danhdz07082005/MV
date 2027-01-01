@@ -2,10 +2,8 @@
   'use strict';
 
   const D = window.MV_DATA;
-  const canvas = document.getElementById('stage');
-  const ctx = canvas.getContext('2d', { alpha: false });
-  const buf = document.createElement('canvas');
-  const bctx = buf.getContext('2d', { alpha: false });
+  const cv = document.getElementById('stage');
+  const g = cv.getContext('2d', { alpha: false });
   const audio = document.getElementById('audio');
   const startScreen = document.getElementById('start-screen');
   const endScreen = document.getElementById('end-screen');
@@ -23,21 +21,10 @@
   const timeNow = document.getElementById('time-now');
   const timeTotal = document.getElementById('time-total');
 
-  const TAU = Math.PI * 2;
-  const TR = 0.85; // Seamless dual-scene transition duration (seconds)
-  const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-  const lerp = (a, b, k) => a + (b - a) * k;
-  const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
-  const easeInOut = (x) => { const c = clamp(x); return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2; };
-  const easeOutBack = (x) => { const c = clamp(x) - 1; return 1 + 2.5 * c * c * c + 1.5 * c * c; };
-  const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  const lerpRGB = (a, b, k) => `rgb(${Math.round(lerp(a[0], b[0], k))},${Math.round(lerp(a[1], b[1], k))},${Math.round(lerp(a[2], b[2], k))})`;
-
-  let W = 0, H = 0, dpr = 1;
-  let bokehs = [], rain = [], leaves = [], letterShards = [], vortexPts = [], clouds = [], skyline = [];
+  const AMBER = '#F2B84B', RED = '#D93829', TAU = Math.PI * 2;
+  let W = 1280, H = 720, P = false, SC = 1;
   let audioCtx = null, analyser = null, freqData = null, useSynth = false;
-  let kickEnv = 0, snareEnv = 0, prevSub = 0, started = false, freezeT = null, prevNow = 0;
+  let bass = 0, started = false, freezeT = null;
 
   const params = new URLSearchParams(window.location.search);
   if (params.has('t')) {
@@ -46,7 +33,32 @@
     startScreen.classList.add('hidden');
   }
 
-  // --- Dual-Band Beat Engine (808 Kick Transient + Snare Flash) ---
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rw = Math.max(1, window.innerWidth), rh = Math.max(1, window.innerHeight);
+    cv.width = Math.round(rw * dpr);
+    cv.height = Math.round(rh * dpr);
+    const a = rw / rh;
+    P = a < 1;
+    if (P) { W = 500; H = 500 / a; }
+    else { H = 720; W = 720 * a; }
+    SC = cv.width / W;
+  }
+  window.addEventListener('resize', resize);
+
+  const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+  const seg = (t, a, b) => clamp((t - a) / (b - a));
+  const ease = (x) => x * x * (3 - 2 * x);
+  const lerp = (a, b, k) => a + (b - a) * k;
+  const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  const mix = (c1, c2, k) => {
+    const h = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const a = h(c1), b = h(c2);
+    return '#' + a.map((v, i) => Math.round(lerp(v, b[i], k)).toString(16).padStart(2, '0')).join('');
+  };
+  const rnd = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  // --- Web Audio API FFT (40–90Hz Sub-bass 808) ---
   function initAudio() {
     if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {}); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -55,759 +67,823 @@
       audioCtx = new AC();
       const src = audioCtx.createMediaElementSource(audio);
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.72;
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.68;
       src.connect(analyser);
       analyser.connect(audioCtx.destination);
       freqData = new Uint8Array(analyser.frequencyBinCount);
     } catch { useSynth = true; }
   }
 
-  function sampleBeat(t, dt) {
-    const decayK = Math.exp(-7.5 * dt);
-    const decayS = Math.exp(-11 * dt);
+  function sampleBass(t) {
     if (!useSynth && analyser && freqData && !audio.paused && freezeT === null) {
       analyser.getByteFrequencyData(freqData);
-      let sub = 0, mid = 0;
-      for (let i = 1; i <= 5; i++) sub += freqData[i];
-      for (let i = 18; i <= 42; i++) mid += freqData[i];
-      sub /= 5 * 255;
-      mid /= 25 * 255;
-      if (sub + mid > 0.015) {
-        const delta = sub - prevSub;
-        prevSub = lerp(prevSub, sub, 0.35);
-        kickEnv = Math.max(kickEnv * decayK, delta > 0.045 ? clamp(sub * 1.25) : sub * 0.45);
-        snareEnv = Math.max(snareEnv * decayS, mid > 0.48 ? mid : 0);
-        return;
+      const hz = audioCtx.sampleRate / analyser.fftSize;
+      let s = 0, n = 0;
+      for (let i = Math.floor(40 / hz); i <= Math.ceil(90 / hz); i++) { s += freqData[i]; n++; }
+      const raw = n ? s / n / 255 : 0;
+      if (raw > 0.01) { bass = lerp(bass, clamp((raw - 0.52) * 2.3), 0.35); return; }
+    }
+    const ph = (t * 0.72) % 1;
+    bass = Math.pow(clamp(1 - ph * 5.5), 3) * 0.65;
+  }
+
+  // --- Artistic Chengdu World Primitives (Modeled on #3 Craft) ---
+  function sky(top, bot) {
+    const q = g.createLinearGradient(0, 0, 0, H);
+    q.addColorStop(0, top); q.addColorStop(1, bot);
+    g.fillStyle = q; g.fillRect(0, 0, W, H);
+  }
+
+  function glow(x, y, r, col, a) {
+    const q = g.createRadialGradient(x, y, 0, x, y, r);
+    q.addColorStop(0, col); q.addColorStop(1, col + '00');
+    g.save(); g.globalAlpha *= a; g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2); g.restore();
+  }
+
+  function city(base, scroll, col, win, hs) {
+    const bw = 70;
+    for (let i = -1; i < W / bw + 2; i++) {
+      const k = i + Math.floor(scroll / bw);
+      const x = i * bw - ((scroll % bw) + bw) % bw;
+      const h = (60 + rnd(k) * 170) * hs;
+      g.fillStyle = col; g.fillRect(x, base - h, bw - 6, h);
+      g.fillStyle = win;
+      for (let j = 0; j < 9; j++) {
+        if (rnd(k * 13 + j) > 0.62) g.fillRect(x + 10 + (j % 3) * 17, base - h + 14 + Math.floor(j / 3) * 22, 6, 8);
       }
     }
-    // Drill-like syncopated fallback (kick on 0 & 0.62, snare on 0.5)
-    const bar = (t * 0.72) % 1;
-    const k1 = Math.pow(clamp(1 - bar * 5.5), 3);
-    const k2 = Math.pow(clamp(1 - Math.abs(bar - 0.62) * 7), 3);
-    const sn = Math.pow(clamp(1 - Math.abs(bar - 0.5) * 9), 3);
-    kickEnv = Math.max(kickEnv * decayK, Math.max(k1, k2) * 0.72);
-    snareEnv = Math.max(snareEnv * decayS, sn * 0.6);
   }
 
-  // --- Procedural World Pools ---
-  function buildPools() {
-    const r = rng(202708);
-    const palette = ['#38bdf8', '#f472b6', '#fbbf24', '#34d399', '#fb7185', '#a78bfa'];
-
-    bokehs = Array.from({ length: 130 }, () => ({
-      x: (r() - 0.5) * 2.2, y: (r() - 0.5) * 1.5, z: 0.1 + r() * 1.9,
-      r: 8 + r() * 36, spd: 0.16 + r() * 0.34, col: palette[Math.floor(r() * palette.length)], ph: r() * TAU,
-    }));
-
-    rain = Array.from({ length: 160 }, () => ({
-      x: r() * W, y: r() * H, len: 14 + r() * 26, spd: 480 + r() * 440, depth: 0.4 + r() * 0.6,
-    }));
-
-    leaves = Array.from({ length: 42 }, () => ({
-      x: r() * W, y: r() * H, vx: -55 - r() * 75, vy: 22 + r() * 44,
-      rot: r() * TAU, vrot: (r() - 0.5) * 3.5, s: 4 + r() * 6,
-      col: r() < 0.5 ? '#f59e0b' : '#ea580c', ph: r() * TAU,
-    }));
-
-    letterShards = Array.from({ length: 44 }, (_, i) => ({
-      ang: (i / 44) * TAU, rad: 40 + r() * Math.min(W, H) * 0.28,
-      sx: (r() - 0.5) * W * 1.3, sy: (r() - 0.5) * H * 1.1,
-      w: 22 + r() * 30, h: 14 + r() * 22, rot: (r() - 0.5) * 1.4, ph: r() * TAU,
-    }));
-
-    vortexPts = Array.from({ length: 160 }, () => ({
-      ang: r() * TAU, rad: 0.15 + r() * 0.95, spd: 0.45 + r() * 0.9,
-      s: 1.4 + r() * 2.6, col: r() < 0.55 ? '#fde68a' : '#7dd3fc',
-    }));
-
-    clouds = Array.from({ length: 16 }, () => ({
-      x: r() * W * 1.4, y: H * (0.08 + r() * 0.44), w: 160 + r() * 240, h: 36 + r() * 48,
-      spd: 14 + r() * 24, a: 0.12 + r() * 0.18,
-    }));
-
-    skyline = Array.from({ length: 34 }, (_, i) => ({
-      x: (i / 34) * W * 1.6, w: 32 + r() * 58, h: H * (0.12 + r() * 0.22),
-      wins: Math.floor(4 + r() * 14), seed: r() * 100,
-    }));
+  function sign(x, y, a) {
+    g.save(); g.globalAlpha *= a;
+    glow(x, y + 40, 90, RED, 0.35);
+    g.fillStyle = '#1a0d10'; g.fillRect(x - 24, y - 8, 48, 100);
+    g.strokeStyle = RED; g.lineWidth = 2; g.strokeRect(x - 24, y - 8, 48, 100);
+    g.fillStyle = '#ff8275'; g.font = '700 30px "Be Vietnam Pro", serif';
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    g.fillText('成', x, y + 6); g.fillText('都', x, y + 48);
+    g.restore();
   }
 
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = window.innerWidth;
-    H = window.innerHeight;
-    canvas.width = buf.width = Math.floor(W * dpr);
-    canvas.height = buf.height = Math.floor(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    buildPools();
-  }
-
-  // --- Shared Particle Stepper (Runs ONCE per frame — prevents 2x speed spike during transitions!) ---
-  function stepParticles(t, dt, rainSpeed = 1) {
-    for (const r of rain) {
-      r.x -= r.spd * 0.15 * dt * rainSpeed;
-      r.y += r.spd * dt * rainSpeed;
-      if (r.y > H + 30) { r.y = -20; r.x = Math.random() * (W + 160); }
-      if (r.x < -30) r.x = W + 30;
+  function anshun(y, col) {
+    const cx = W * 0.62, w = Math.min(420, W * 0.75);
+    g.fillStyle = col; g.fillRect(cx - w / 2, y, w, 16);
+    for (let i = 0; i < 3; i++) {
+      const ax = cx - w / 3 + i * w / 3;
+      g.save(); g.beginPath(); g.rect(ax - w / 6, y + 16, w / 3, 46);
+      g.moveTo(ax + w * 0.12, y + 62); g.arc(ax, y + 62, w * 0.12, 0, Math.PI, true);
+      g.fill('evenodd'); g.restore();
     }
-    const horizon = H * 0.68;
-    for (const lf of leaves) {
-      lf.x += lf.vx * dt;
-      lf.y += (lf.vy + Math.sin(t * 2.5 + lf.ph) * 20) * dt;
-      lf.rot += lf.vrot * dt;
-      if (lf.x < -20 || lf.y > H + 20) { lf.x = W + 20; lf.y = Math.random() * horizon; }
+    const roof = (x, yy, rw) => {
+      g.beginPath(); g.moveTo(x - rw / 2 - 14, yy);
+      g.quadraticCurveTo(x - rw / 3, yy - 6, x - rw / 4, yy - 24);
+      g.lineTo(x + rw / 4, yy - 24);
+      g.quadraticCurveTo(x + rw / 3, yy - 6, x + rw / 2 + 14, yy);
+      g.fill();
+      g.fillRect(x - rw / 2 + 8, yy, 4, y - yy);
+      g.fillRect(x + rw / 2 - 12, yy, 4, y - yy);
+    };
+    roof(cx, y - 40, w * 0.3); roof(cx - w * 0.3, y - 26, w * 0.22); roof(cx + w * 0.3, y - 26, w * 0.22);
+    for (let i = 0; i < 7; i++) glow(cx - w / 2 + w * (i + 0.5) / 7, y - 10, 16, RED, 0.8);
+  }
+
+  function street(y, t, col) {
+    g.fillStyle = col; g.fillRect(0, y, W, H - y);
+    for (let i = 0; i < 24; i++) {
+      const x = rnd(i) * W, w = 3 + rnd(i + 5) * 9;
+      const q = g.createLinearGradient(0, y, 0, H);
+      const c = i % 4 ? '#7fa6c4' : RED;
+      q.addColorStop(0, c + '55'); q.addColorStop(1, c + '00');
+      g.fillStyle = q;
+      g.fillRect(x + Math.sin(t * 1.7 + i) * 3, y, w, (H - y) * (0.4 + rnd(i + 9) * 0.6));
     }
   }
 
-  function drawRainLayer(g, alpha = 0.32) {
-    g.strokeStyle = `rgba(196,228,255,${alpha})`;
-    g.lineWidth = 1.1;
-    g.beginPath();
-    for (const r of rain) {
-      g.moveTo(r.x, r.y);
-      g.lineTo(r.x - r.len * 0.15 * r.depth, r.y + r.len * r.depth);
-    }
+  function rail(y, col) {
+    g.strokeStyle = col; g.lineWidth = 7;
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.moveTo(0, y + 74); g.lineTo(W, y + 74); g.stroke();
+    g.lineWidth = 4; g.beginPath();
+    for (let x = 20; x < W; x += 46) { g.moveTo(x, y); g.lineTo(x, y + 110); }
     g.stroke();
   }
 
-  // --- 9 Original Fluid Animated Worlds of "Thành Đô" ---
-
-  // 1. Multicolor Bokeh City -> Radial Desaturation ("Một màu cô đơn")
-  function renderBokehCity(g, sc, t, dt) {
-    const desat = sc.desatAt && t >= sc.desatAt ? easeOut((t - sc.desatAt) / 1.8) : 0;
-    const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, desat > 0.5 ? '#060a14' : '#0b0a1f');
-    bg.addColorStop(0.66, desat > 0.5 ? '#101b30' : '#1b1738');
-    bg.addColorStop(1, '#05070f');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    const cx = W * 0.5, cy = H * 0.56;
-    // Perspective rushing multicolor bokeh & light streaks
-    for (const b of bokehs) {
-      const z = ((b.z - t * b.spd) % 2 + 2) % 2 + 0.15;
-      const sx = cx + (b.x * W * 0.5) / z;
-      const sy = cy + (b.y * H * 0.45) / z;
-      const sr = (b.r / z) * (0.7 + kickEnv * 0.25);
-      if (sx < -sr || sx > W + sr || sy < -sr || sy > H + sr) continue;
-
-      const distNorm = Math.hypot(sx - cx, sy - cy) / (W * 0.65);
-      const isMono = desat > 0 && distNorm < desat * 1.35;
-      const col = isMono ? '#94a3b8' : b.col;
-      const a = clamp((1 - z / 2.15) * (isMono ? 0.22 : 0.48));
-      const rg = g.createRadialGradient(sx, sy, 0, sx, sy, sr);
-      rg.addColorStop(0, col); rg.addColorStop(1, 'rgba(0,0,0,0)');
-      g.globalAlpha = a;
-      g.fillStyle = rg;
-      g.beginPath(); g.arc(sx, sy, sr, 0, TAU); g.fill();
-    }
-    g.globalAlpha = 1;
-
-    // Slow-drifting distant Thành Đô horizon silhouette + wet floor reflection
-    const horizon = H * 0.72;
-    const driftX = (t * 16) % (W * 0.6);
-    g.fillStyle = '#070b16';
-    for (const b of skyline) {
-      const bx = ((b.x - driftX) % (W * 1.6) + W * 1.6) % (W * 1.6) - 80;
-      g.fillRect(bx, horizon - b.h * 0.65, b.w, b.h * 0.65 + 2);
-    }
-    // Radial desaturation wave ring
-    if (desat > 0.01 && desat < 0.99) {
-      g.strokeStyle = `rgba(186,230,253,${(1 - desat) * 0.75})`;
-      g.lineWidth = 3;
-      g.beginPath(); g.arc(cx, cy, desat * Math.hypot(W, H) * 0.65, 0, TAU); g.stroke();
-    }
-    drawRainLayer(g, 0.28);
-  }
-
-  // 2. Astronomical Clockwork Lock (Astrolabe) + Swirling Memory Vortex ("Khóa trái con tim")
-  function renderAstrolabe(g, sc, t) {
-    const cx = W * 0.5, cy = H * 0.48;
-    const bg = g.createRadialGradient(cx, cy, 15, cx, cy, W * 0.72);
-    bg.addColorStop(0, '#1e1530'); bg.addColorStop(0.55, '#0c0d1f'); bg.addColorStop(1, '#04050c');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    const baseR = Math.min(W, H) * 0.34;
-    const recoil = 1 + kickEnv * 0.1;
-
-    // Swirling memory dust vortex intensifies at vortexAt ("Sâu trong vô thức / Ký ức vấn vương")
-    const vBoost = sc.vortexAt && t >= sc.vortexAt ? easeOut((t - sc.vortexAt) / 1.4) : 0.25;
-    for (const p of vortexPts) {
-      const ang = p.ang + t * p.spd * (0.6 + vBoost * 1.4);
-      const rad = baseR * (0.35 + p.rad * (0.85 + vBoost * 0.65));
-      const px = cx + Math.cos(ang) * rad;
-      const py = cy + Math.sin(ang) * rad * 0.72;
-      g.globalAlpha = (0.22 + vBoost * 0.58) * (0.5 + 0.5 * Math.sin(t * 3 + p.ang));
-      g.fillStyle = p.col;
-      g.beginPath(); g.arc(px, py, p.s * (0.8 + kickEnv * 0.5), 0, TAU); g.fill();
-    }
-    g.globalAlpha = 1;
-
-    // 4 counter-rotating astronomical lock rings with fine clockwork degree ticks
-    const rings = [
-      { r: baseR * 1.05, spd: 0.22, col: 'rgba(251,191,36,0.52)', ticks: 48, dash: [14, 10] },
-      { r: baseR * 0.84, spd: -0.34, col: 'rgba(125,211,252,0.45)', ticks: 36, dash: [24, 14] },
-      { r: baseR * 0.64, spd: 0.48, col: 'rgba(251,113,133,0.55)', ticks: 24, dash: [8, 8] },
-      { r: baseR * 0.44, spd: -0.62, col: 'rgba(253,224,71,0.72)', ticks: 16, dash: [] },
-    ];
-    g.save();
-    g.translate(cx, cy);
-    g.scale(recoil, recoil);
-    for (const rg of rings) {
-      g.save();
-      g.rotate(t * rg.spd + kickEnv * 0.08 * Math.sign(rg.spd));
-      g.strokeStyle = rg.col;
-      g.lineWidth = 1.6;
-      g.setLineDash(rg.dash);
-      g.beginPath(); g.arc(0, 0, rg.r, 0, TAU); g.stroke();
-      g.setLineDash([]);
-      // Fine degree ticks
-      for (let i = 0; i < rg.ticks; i++) {
-        const a = (i / rg.ticks) * TAU;
-        const len = i % 4 === 0 ? 10 : 4;
-        g.beginPath();
-        g.moveTo(Math.cos(a) * (rg.r - len), Math.sin(a) * (rg.r - len));
-        g.lineTo(Math.cos(a) * rg.r, Math.sin(a) * rg.r);
-        g.stroke();
+  function rain(t, a, n = 135, spdScale = 1) {
+    if (a <= 0.01) return;
+    g.save(); g.strokeStyle = '#bfd8ee'; g.lineCap = 'round';
+    for (let d = 0; d < 2; d++) {
+      g.globalAlpha *= a * (d ? 0.5 : 0.22);
+      g.lineWidth = d ? 1.4 : 0.8;
+      const sp = (d ? 740 : 500) * spdScale, len = d ? 20 : 11;
+      g.beginPath();
+      for (let i = 0; i < n; i++) {
+        const y = ((rnd(i + d * 500) * H + t * sp) % (H + 40) + H + 40) % (H + 40) - 20;
+        const x = ((rnd(i * 3 + d) * (W + 100) - t * 68 * spdScale) % (W + 100) + W + 100) % (W + 100) - 50;
+        g.moveTo(x, y); g.lineTo(x - len * 0.1, y + len);
       }
-      g.restore();
-    }
-
-    // Pulsing amber-rose locked core + shockwave ring on 808 kick
-    const cg = g.createRadialGradient(0, 0, 2, 0, 0, baseR * 0.42);
-    cg.addColorStop(0, '#fffbeb'); cg.addColorStop(0.32, '#f59e0b'); cg.addColorStop(0.68, 'rgba(244,63,94,0.4)'); cg.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = cg;
-    g.beginPath(); g.arc(0, 0, baseR * (0.36 + kickEnv * 0.14), 0, TAU); g.fill();
-
-    if (kickEnv > 0.25) {
-      g.strokeStyle = `rgba(253,224,71,${kickEnv * 0.65})`;
-      g.lineWidth = 2;
-      g.beginPath(); g.arc(0, 0, baseR * (0.45 + (1 - kickEnv) * 0.9), 0, TAU); g.stroke();
+      g.stroke();
     }
     g.restore();
   }
 
-  // 3. 4-Layer Parallax Thành Đô Avenue: True World-Space Thinning Autumn Trees + Smooth RGB Dusk -> Night
-  function renderAvenue(g, sc, t) {
-    const p = clamp((t - sc.s) / (sc.e - sc.s));
-    const night = easeInOut((p - 0.3) / 0.5);
-    const horizon = H * 0.68;
-
-    // Silky RGB color interpolation (ZERO 1-frame snap flash!)
-    const sky = g.createLinearGradient(0, 0, 0, horizon);
-    sky.addColorStop(0, lerpRGB([44, 24, 54], [7, 13, 30], night));
-    sky.addColorStop(0.55, lerpRGB([143, 63, 74], [20, 34, 61], night));
-    sky.addColorStop(1, lerpRGB([232, 139, 82], [24, 43, 74], night));
-    g.fillStyle = sky; g.fillRect(0, 0, W, H);
-
-    const sunY = lerp(horizon - H * 0.18, horizon + 60, easeOut(p * 1.35));
-    if (sunY < horizon + 55) {
-      const sg = g.createRadialGradient(W * 0.5, sunY, 10, W * 0.5, sunY, 160);
-      sg.addColorStop(0, `rgba(255,236,195,${1 - night})`);
-      sg.addColorStop(0.45, `rgba(249,115,22,${(1 - night) * 0.55})`);
-      sg.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = sg;
-      g.beginPath(); g.arc(W * 0.5, sunY, 160, 0, TAU); g.fill();
-    }
-
-    const d1 = (t * 24) % (W * 1.6);
-    g.fillStyle = lerpRGB([36, 24, 51], [12, 21, 40], night);
-    for (const b of skyline) {
-      const bx = ((b.x - d1) % (W * 1.6) + W * 1.6) % (W * 1.6) - 80;
-      g.fillRect(bx, horizon - b.h * 0.85, b.w, b.h * 0.85 + 2);
-    }
-
-    const road = g.createLinearGradient(0, horizon, 0, H);
-    road.addColorStop(0, lerpRGB([44, 28, 48], [14, 27, 51], night));
-    road.addColorStop(1, '#050811');
-    g.fillStyle = road; g.fillRect(0, horizon, W, H - horizon);
-
-    // True world-space widening boulevard trees (ZERO modulo phase jitter!)
-    const camDist = (t - sc.s) * 95;
-    const treeCol = lerpRGB([28, 18, 38], [8, 14, 28], night);
-    const lampOn = clamp(night * 1.45);
-    for (let i = 0; i < 18; i++) {
-      const wx = i * 155 + i * i * 14;
-      const x = wx - camDist;
-      if (x < -140 || x > W + 180) continue;
-
-      g.strokeStyle = treeCol;
-      g.lineWidth = 5;
-      g.beginPath();
-      g.moveTo(x, horizon + 8); g.lineTo(x - 6, horizon - 110);
-      g.moveTo(x - 4, horizon - 62); g.lineTo(x - 36, horizon - 96);
-      g.moveTo(x - 5, horizon - 78); g.lineTo(x + 28, horizon - 112);
-      g.stroke();
-
-      const lx = x + 95;
-      g.strokeStyle = '#1e293b'; g.lineWidth = 2.5;
-      g.beginPath(); g.moveTo(lx, horizon + 10); g.lineTo(lx, horizon - 118); g.lineTo(lx + 16, horizon - 118); g.stroke();
-      if (lampOn > 0.05) {
-        const lg = g.createRadialGradient(lx + 16, horizon - 114, 2, lx + 16, horizon - 40, 125);
-        lg.addColorStop(0, `rgba(254,240,138,${0.85 * lampOn})`);
-        lg.addColorStop(0.35, `rgba(251,146,60,${0.25 * lampOn})`);
-        lg.addColorStop(1, 'rgba(0,0,0,0)');
-        g.fillStyle = lg;
-        g.beginPath(); g.arc(lx + 16, horizon - 90, 125, 0, TAU); g.fill();
-        g.fillStyle = `rgba(253,210,120,${0.18 * lampOn})`;
-        g.fillRect(lx + 8, horizon + 4, 16, H - horizon - 20);
+  // --- Articulated Rim-Lit Silhouette Characters & Transparent Umbrella ---
+  function ribbon(x, y, t, k = 1) {
+    g.save(); g.translate(x, y); g.strokeStyle = AMBER; g.fillStyle = AMBER; g.lineCap = 'round';
+    for (let r = 0; r < 2; r++) {
+      let px = 0, py = 0;
+      for (let i = 1; i <= 4; i++) {
+        const nx = px + (9 + r * 2) * k;
+        const ny = py + ((r ? 8 : 4) + Math.sin(t * 4 + i * 0.9 + r * 2) * 5) * k;
+        g.lineWidth = (6 - i) * k;
+        g.beginPath(); g.moveTo(px, py); g.lineTo(nx, ny); g.stroke();
+        px = nx; py = ny;
       }
     }
-
-    for (const lf of leaves) {
-      g.save();
-      g.translate(lf.x, lf.y); g.rotate(lf.rot);
-      g.fillStyle = lf.col; g.globalAlpha = 0.72 * (1 - night * 0.45);
-      g.beginPath(); g.ellipse(0, 0, lf.s, lf.s * 0.45, 0, 0, TAU); g.fill();
-      g.restore();
-    }
-    g.globalAlpha = 1;
-
-    if (night > 0.25) drawRainLayer(g, (night - 0.25) * 0.55);
-  }
-
-  // 4. Floating Glowing Memory Letters -> Tear Apart ("Chuyện hợp rồi lại tan")
-  function renderLetters(g, sc, t, dt) {
-    const bg = g.createRadialGradient(W * 0.5, H * 0.5, 20, W * 0.5, H * 0.5, W * 0.7);
-    bg.addColorStop(0, '#18213d'); bg.addColorStop(1, '#060914');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    const scatter = sc.scatterAt && t >= sc.scatterAt ? easeOut((t - sc.scatterAt) / 2.2) : 0;
-    const cx = W * 0.5, cy = H * 0.5;
-
-    for (const sh of letterShards) {
-      const orbitA = sh.ang + t * 0.35;
-      const ox = cx + Math.cos(orbitA) * sh.rad;
-      const oy = cy + Math.sin(orbitA) * sh.rad * 0.58;
-      const x = lerp(ox, cx + sh.sx * (1 + scatter * 0.4), scatter);
-      const y = lerp(oy, cy + sh.sy - scatter * 90, scatter);
-      const rot = sh.rot + t * (0.4 + scatter * 2.2);
-
-      g.save();
-      g.translate(x, y); g.rotate(rot);
-      g.globalAlpha = (1 - scatter * 0.45) * (0.45 + 0.45 * Math.sin(t * 2 + sh.ph));
-      // Glowing translucent letter page
-      g.fillStyle = 'rgba(254,243,199,0.22)';
-      g.strokeStyle = 'rgba(253,224,71,0.68)';
-      g.lineWidth = 1.2;
-      g.fillRect(-sh.w / 2, -sh.h / 2, sh.w, sh.h);
-      g.strokeRect(-sh.w / 2, -sh.h / 2, sh.w, sh.h);
-      // Tiny ink lines on page
-      g.fillStyle = 'rgba(255,255,255,0.45)';
-      g.fillRect(-sh.w * 0.32, -sh.h * 0.18, sh.w * 0.64, 1.5);
-      g.fillRect(-sh.w * 0.32, sh.h * 0.12, sh.w * 0.44, 1.5);
-      g.restore();
-    }
-    g.globalAlpha = 1;
-    drawRainLayer(g, 0.25);
-  }
-
-  // 5. 3D Vanishing-Point Architectural Light Corridor (Hook 1A Drill Drop)
-  function renderCorridor(g, sc, t) {
-    const cx = W * 0.5, cy = H * 0.5;
-    const bg = g.createRadialGradient(cx, cy, 10, cx, cy, W * 0.72);
-    bg.addColorStop(0, '#181838'); bg.addColorStop(1, '#04050c');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    // Perspective racing rectangular frames
-    const frames = 14;
-    for (let i = 0; i < frames; i++) {
-      const z = ((i / frames - t * (0.52 + kickEnv * 0.18)) % 1 + 1) % 1;
-      const scale = Math.pow(z, 2.3) * 1.65;
-      const fw = W * scale, fh = H * scale;
-      const a = clamp(z * 1.2) * (1 - clamp((z - 0.85) * 6));
-      g.strokeStyle = i % 2 === 0
-        ? `rgba(56,189,248,${a * (0.45 + kickEnv * 0.45)})`
-        : `rgba(251,191,36,${a * (0.42 + snareEnv * 0.45)})`;
-      g.lineWidth = 1.2 + z * 2.4;
-      g.strokeRect(cx - fw / 2, cy - fh / 2, fw, fh);
-    }
-
-    // Converging perspective floor rails
-    g.strokeStyle = `rgba(244,114,182,${0.2 + kickEnv * 0.35})`;
-    g.lineWidth = 1.5;
-    for (let k = -3; k <= 3; k++) {
-      g.beginPath();
-      g.moveTo(cx, cy);
-      g.lineTo(cx + k * W * 0.32, H);
-      g.stroke();
-    }
-  }
-
-  // 6. Midnight Thành Đô Waterfront Drill Drop (Replaces Medical ECG!)
-  function renderWaterfront(g, sc, t, dt) {
-    const horizon = H * 0.56;
-    const dropped = t >= sc.dropAt;
-    const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#050814'); bg.addColorStop(0.56, dropped ? '#1d1433' : '#0f1b36'); bg.addColorStop(1, '#04060d');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    drawRainLayer(g, 0.36);
-
-    // Real-time flowing audio waveform ribbon across the dark Thành Đô river (always alive with harmonic floor)
-    g.save();
-    g.strokeStyle = dropped ? '#fb7185' : '#38bdf8';
-    g.lineWidth = 3;
-    g.beginPath();
-    const pts = 96;
-    for (let i = 0; i <= pts; i++) {
-      const u = i / pts;
-      const x = u * W;
-      const env = Math.sin(u * Math.PI);
-      const rawBin = freqData ? freqData[Math.floor(u * 48)] / 255 : 0;
-      const bin = Math.max(rawBin, 0.26 + 0.3 * Math.abs(Math.sin(t * 5.2 + u * 16)));
-      const amp = (20 + bin * 125 * (0.65 + kickEnv)) * env;
-      const y = horizon + Math.sin(u * 22 - t * 6) * amp * 0.45 - amp * 0.35;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.stroke();
-
-    // Mirrored soft river waveform reflection
-    g.globalAlpha = 0.35;
-    g.strokeStyle = '#fde68a';
-    g.lineWidth = 2;
-    g.beginPath();
-    for (let i = 0; i <= pts; i++) {
-      const u = i / pts;
-      const x = u * W;
-      const env = Math.sin(u * Math.PI);
-      const rawBin = freqData ? freqData[Math.floor(u * 48)] / 255 : 0;
-      const bin = Math.max(rawBin, 0.26 + 0.3 * Math.abs(Math.sin(t * 5.2 + u * 16)));
-      const amp = (15 + bin * 90 * (0.65 + kickEnv)) * env;
-      const y = horizon + amp * 0.42;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.stroke();
+    g.beginPath(); g.arc(0, 0, 3.5 * k, 0, TAU); g.fill();
     g.restore();
-
-    // Drop impact shockwave at 87.0s
-    if (dropped && t < sc.dropAt + 1.4) {
-      const dp = (t - sc.dropAt) / 1.4;
-      g.strokeStyle = `rgba(253,224,71,${(1 - dp) * 0.85})`;
-      g.lineWidth = 4 * (1 - dp);
-      g.beginPath(); g.arc(W * 0.5, horizon, dp * W * 0.55, 0, TAU); g.stroke();
-    }
   }
 
-  // 7. Rainy Window Bokeh -> Gravity Slam ("Nặng hơn cả yêu là THƯƠNG")
-  function renderGravity(g, sc, t, dt) {
-    const slammed = t >= sc.slamAt;
-    const slamP = slammed ? clamp((t - sc.slamAt) / 1.6) : 0;
-    const bg = g.createRadialGradient(W * 0.5, H * 0.5, 20, W * 0.5, H * 0.5, W * 0.72);
-    bg.addColorStop(0, slammed ? '#2b132b' : '#121b33');
-    bg.addColorStop(1, '#05070f');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  function person(x, y, s, o) {
+    const { t = 0, walk = 0, girl = false, wet = 0, fill = '#0a1118', rim = '#bfe0ff', turn = 0, alpha = 1, armR = null, armL = null } = o;
+    g.save(); g.translate(x, y); g.scale(s, s); g.globalAlpha *= alpha;
+    const bob = walk ? Math.abs(Math.sin(walk)) * 5 : Math.sin(t * 1.8) * 1.5;
+    g.translate(0, -bob);
+    g.fillStyle = fill; g.strokeStyle = rim; g.lineWidth = 1.5; g.lineJoin = 'round'; g.lineCap = 'round';
+    const draw = () => { g.fill(); g.stroke(); };
 
-    // Warm blurred bokeh drifting slowly behind rainy window
-    for (let i = 0; i < 48; i++) {
-      const b = bokehs[i];
-      const bx = ((b.x * W + W + t * 22 * (i % 2 ? 1 : -1)) % (W + 120)) - 60;
-      const by = H * 0.5 + b.y * H * 0.45;
-      const rg = g.createRadialGradient(bx, by, 0, bx, by, b.r * 1.4);
-      rg.addColorStop(0, b.col); rg.addColorStop(1, 'rgba(0,0,0,0)');
-      g.globalAlpha = slammed ? 0.16 : 0.28;
-      g.fillStyle = rg;
-      g.beginPath(); g.arc(bx, by, b.r * 1.4, 0, TAU); g.fill();
-    }
-    g.globalAlpha = 1;
-
-    drawRainLayer(g, 0.3);
-
-    // Golden gravity shockwave ring expanding from center on slam!
-    if (slammed) {
-      const e = easeOut(slamP);
-      g.strokeStyle = `rgba(253,224,71,${(1 - e) * 0.85})`;
-      g.lineWidth = 4 * (1 - e) + 1;
-      g.beginPath(); g.ellipse(W * 0.5, H * 0.56, e * W * 0.52, e * H * 0.2, 0, 0, TAU); g.stroke();
-    }
-  }
-
-  // 8. Bridge: Clearing Sunset Clouds -> Diverging Horizon Paths ("Giấc mơ của em giờ đã khác rồi")
-  function renderSplitHorizon(g, sc, t) {
-    const horizon = H * 0.66;
-    const sp = sc.splitAt && t >= sc.splitAt ? easeInOut((t - sc.splitAt) / 3.2) : 0;
-    const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#1e244d'); bg.addColorStop(0.45, '#7c4d7a'); bg.addColorStop(0.66, '#f6a87c'); bg.addColorStop(1, '#121326');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    // Parallax drifting sunset clouds
-    for (const c of clouds) {
-      const cx = ((c.x - t * c.spd) % (W * 1.4) + W * 1.4) % (W * 1.4) - c.w;
-      const cg = g.createRadialGradient(cx + c.w * 0.5, c.y, 6, cx + c.w * 0.5, c.y, c.w * 0.55);
-      cg.addColorStop(0, `rgba(255,232,205,${c.a})`); cg.addColorStop(1, 'rgba(255,200,165,0)');
-      g.fillStyle = cg;
-      g.beginPath(); g.ellipse(cx + c.w * 0.5, c.y, c.w * 0.55, c.h * 0.6, 0, 0, TAU); g.fill();
-    }
-
-    // Horizon light-road that splits into TWO diverging paths at 161.6s!
-    const spread = sp * W * 0.24;
-    // Path 1: Warm golden dawn receding right
-    const p1 = g.createLinearGradient(W * 0.5 + spread, horizon, W * 0.5 + spread * 1.6, H);
-    p1.addColorStop(0, 'rgba(254,240,138,0.85)'); p1.addColorStop(1, 'rgba(251,146,60,0.08)');
-    g.fillStyle = p1;
-    g.beginPath();
-    g.moveTo(W * 0.5 + spread - 10, horizon); g.lineTo(W * 0.5 + spread + 10, horizon);
-    g.lineTo(W * 0.5 + spread * 1.8 + 85, H); g.lineTo(W * 0.5 + spread * 1.8 - 85, H);
-    g.closePath(); g.fill();
-
-    // Path 2: Cool indigo mist receding left (only emerges as dreams diverge)
-    if (sp > 0.02) {
-      const p2 = g.createLinearGradient(W * 0.5 - spread, horizon, W * 0.5 - spread * 1.6, H);
-      p2.addColorStop(0, `rgba(125,211,252,${0.65 * sp})`); p2.addColorStop(1, 'rgba(56,189,248,0.05)');
-      g.fillStyle = p2;
+    // Legs
+    for (const d of [-1, 1]) {
+      const lift = walk ? Math.max(0, Math.sin(walk) * d) * 20 : 0;
       g.beginPath();
-      g.moveTo(W * 0.5 - spread - 10, horizon); g.lineTo(W * 0.5 - spread + 10, horizon);
-      g.lineTo(W * 0.5 - spread * 1.8 + 85, H); g.lineTo(W * 0.5 - spread * 1.8 - 85, H);
-      g.closePath(); g.fill();
+      g.moveTo(d * 3, -125); g.lineTo(d * 27, -125);
+      g.lineTo(d * (girl ? 17 : 22), -8 - lift); g.lineTo(d * (girl ? 24 : 30), -lift); g.lineTo(d * 7, -lift);
+      g.closePath(); draw();
     }
-  }
+    // Coat
+    const f = Math.sin(t * 2.4 + (girl ? 1 : 0)) * 5, sw = girl ? 34 : 47, hem = girl ? -92 : -82;
+    g.beginPath();
+    g.moveTo(-13, -250);
+    g.bezierCurveTo(-sw, -246, -sw - 3, -230, -sw + 4, -200);
+    g.bezierCurveTo(-sw + 12, -160, -34, -130, (girl ? -48 : -42) + f, hem);
+    g.quadraticCurveTo(0, hem + 8, (girl ? 48 : 42) + f, hem);
+    g.bezierCurveTo(34, -130, sw - 12, -160, sw - 4, -200);
+    g.bezierCurveTo(sw + 3, -230, sw, -246, 13, -250);
+    g.closePath(); draw();
 
-  // 9. Outro & Misty Dawn Crane-Up Finale
-  function renderDawnCrane(g, sc, t) {
-    const p = clamp((t - sc.s) / (sc.e - sc.s));
-    const horizon = lerp(H * 0.65, H * 0.82, easeInOut(p)); // Smooth crane-up!
-    const bg = g.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, '#2a3763'); bg.addColorStop(0.45, '#b888a6'); bg.addColorStop(0.75, '#fdd4a0'); bg.addColorStop(1, '#1e1933');
-    g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-    const sunR = Math.min(W, H) * 0.34;
-    const sg = g.createRadialGradient(W * 0.5, horizon - 20, 10, W * 0.5, horizon - 20, sunR * 1.4);
-    sg.addColorStop(0, '#fffbeb'); sg.addColorStop(0.45, 'rgba(254,215,170,0.65)'); sg.addColorStop(1, 'rgba(254,215,170,0)');
-    g.fillStyle = sg; g.beginPath(); g.arc(W * 0.5, horizon - 20, sunR * 1.4, 0, TAU); g.fill();
-
-    // Soft distant skyline sinking smoothly as camera cranes upward
-    g.fillStyle = 'rgba(54,36,76,0.72)';
-    for (const b of skyline) {
-      const bx = ((b.x - t * 10) % (W * 1.6) + W * 1.6) % (W * 1.6) - 80;
-      g.fillRect(bx, horizon - b.h * 0.55, b.w, b.h * 0.55 + H);
-    }
-
-    // Finale Title Card (197.0–202.0s)
-    if (t >= sc.finaleAt) {
-      const fp = easeOut((t - sc.finaleAt) / 1.5);
-      const fadeOut = clamp((202 - t) / 1.8);
-      g.save();
-      g.globalAlpha = fp * fadeOut;
-      g.textAlign = 'center'; g.textBaseline = 'middle';
-      const sz = Math.round(clamp(W * 0.095, 38, 112));
-      g.font = `900 ${sz}px "Be Vietnam Pro", sans-serif`;
-      g.fillStyle = '#ffffff';
-      g.fillText('THÀNH ĐÔ', W * 0.5, H * 0.42 - (1 - fp) * 18);
-      g.font = '600 15px "JetBrains Mono", monospace';
-      g.fillStyle = 'rgba(255,247,237,0.86)';
-      g.fillText('GURBANE  ·  KÝ ỨC VẸN NGUYÊN', W * 0.5, H * 0.42 + sz * 0.65);
-      g.restore();
-    }
-  }
-
-  function renderSceneTo(g, sc, t, dt) {
-    switch (sc.type) {
-      case 'bokehCity':    renderBokehCity(g, sc, t, dt); break;
-      case 'astrolabe':    renderAstrolabe(g, sc, t); break;
-      case 'avenue':       renderAvenue(g, sc, t, dt); break;
-      case 'letters':      renderLetters(g, sc, t, dt); break;
-      case 'corridor':     renderCorridor(g, sc, t); break;
-      case 'waterfront':   renderWaterfront(g, sc, t, dt); break;
-      case 'gravity':      renderGravity(g, sc, t, dt); break;
-      case 'splitHorizon': renderSplitHorizon(g, sc, t); break;
-      case 'dawnCrane':    renderDawnCrane(g, sc, t); break;
-    }
-  }
-
-  // --- JIZURA-Inspired Kinetic Lyric Engine (100% Synced, Continuous Drift, Word-by-Word Reveal) ---
-  function drawKineticLyric(t) {
-    const line = D.lyrics.find((l) => t >= l.t && t < l.e);
-    if (!line) return;
-
-    const dur = Math.max(0.5, line.e - line.t);
-    const local = t - line.t;
-    const u = clamp(local / dur);
-    const enter = easeOut(local / 0.34);
-    const exit = clamp((line.e - t) / 0.28);
-    const alpha = Math.min(enter, exit);
-
-    const isPunch = line.style === 'punch';
-    const isGravity = line.style === 'gravity';
-    const isSlice = line.style === 'slice';
-
-    let sz = isGravity ? clamp(W * 0.06, 28, 66) : isPunch ? clamp(W * 0.052, 24, 58) : clamp(W * 0.04, 20, 44);
-    ctx.save();
-    ctx.font = `${isPunch || isGravity ? 900 : 700} ${Math.round(sz)}px "Be Vietnam Pro", sans-serif`;
-    while (ctx.measureText(line.text).width > W * 0.86 && sz > 18) {
-      sz -= 2;
-      ctx.font = `${isPunch || isGravity ? 900 : 700} ${Math.round(sz)}px "Be Vietnam Pro", sans-serif`;
-    }
-
-    const cx = W * 0.5;
-    const cy = H * 0.5;
-    // Continuous micro-drift so lyrics NEVER sit static for even 1 frame!
-    let scale = lerp(0.96, 1.04, u);
-    let dy = 0;
-    if (isPunch) scale = lerp(1.36, 1.0, easeOutBack(local / 0.32)) * (1 + u * 0.04 + kickEnv * 0.03);
-    else if (isGravity) dy = -(1 - easeOut(local / 0.22)) * 90;
-    else if (line.style === 'float') dy = (1 - enter) * 18 - u * 12;
-
-    ctx.translate(cx, cy + dy);
-    ctx.scale(scale, scale);
-
-    // Scope slice mask strictly around main line so line.sub & Vietnamese accents are NEVER clipped!
-    ctx.save();
-    if (isSlice && enter < 0.99) {
-      ctx.beginPath();
-      ctx.rect(-W * 0.5, -sz * 0.9, W, sz * 1.85 * enter);
-      ctx.clip();
-    }
-
-    // Brief RGB chromatic split on punch/snare
-    const chroma = isPunch && local < 0.24 ? (1 - local / 0.24) * 5 + snareEnv * 3 : 0;
-    const words = line.text.split(' ');
-    const fullW = ctx.measureText(line.text).width;
-    let curX = -fullW / 2;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-
-    // Word-by-word illumination & micro-spring synchronized to phrase progress `u`
-    words.forEach((word, wi) => {
-      const token = word + (wi < words.length - 1 ? ' ' : '');
-      const wW = ctx.measureText(token).width;
-      const isHeavyWord = isGravity && word.toUpperCase() === 'THƯƠNG';
-      const wStart = (wi / words.length) * 0.65;
-      const wProg = isHeavyWord ? easeOutBack((local - 0.16) / 0.28) : easeOut((u - wStart) / 0.28);
-      const wy = isHeavyWord ? -(1 - clamp(wProg)) * 75 : (1 - wProg) * (isSlice ? 22 : 10);
-      const wa = alpha * (0.28 + 0.72 * clamp(wProg));
-
-      if (chroma > 0.3) {
-        ctx.globalAlpha = wa * 0.55;
-        ctx.fillStyle = '#38bdf8'; ctx.fillText(token, curX - chroma, wy);
-        ctx.fillStyle = '#fb7185'; ctx.fillText(token, curX + chroma, wy);
+    // Arms
+    for (const d of [-1, 1]) {
+      const h = d > 0 ? armR : armL;
+      const sx = d * (sw - 8), sy = -233;
+      const hx = h ? h[0] : d * (sw + 4) + (walk ? Math.sin(walk) * d * 6 : 0);
+      const hy = h ? h[1] : -145;
+      const ex = (sx + hx) / 2 + d * 14, ey = (sy + hy) / 2 + (h ? 22 : 0);
+      for (const [c, w] of [[rim, girl ? 15 : 19], [fill, girl ? 12 : 16]]) {
+        g.strokeStyle = c; g.lineWidth = w;
+        g.beginPath(); g.moveTo(sx, sy); g.quadraticCurveTo(ex, ey, hx, hy); g.stroke();
       }
-
-      ctx.globalAlpha = wa * 0.5;
-      ctx.fillStyle = '#040710';
-      ctx.fillText(token, curX, wy + 3);
-
-      ctx.globalAlpha = wa;
-      if (isHeavyWord) {
-        ctx.save();
-        ctx.translate(curX + wW * 0.5, wy);
-        ctx.scale(1.18, 1.18);
-        ctx.fillStyle = '#fde047';
-        ctx.fillText(token, -wW * 0.5, 0);
-        ctx.restore();
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(token, curX, wy);
-      }
-      curX += wW;
-    });
-    ctx.restore();
-
-    // Sub-lyric with staggered entrance
-    if (line.sub) {
-      const subP = easeOut((local - Math.min(0.4, dur * 0.18)) / 0.36);
-      ctx.textAlign = 'center';
-      ctx.font = `italic 500 ${Math.round(clamp(sz * 0.52, 15, 24))}px "Be Vietnam Pro", sans-serif`;
-      ctx.globalAlpha = alpha * subP * 0.9;
-      ctx.fillStyle = '#040710';
-      ctx.fillText(line.sub, 0, sz * 1.05 + 2 + (1 - subP) * 12);
-      ctx.fillStyle = '#fde68a';
-      ctx.fillText(line.sub, 0, sz * 1.05 + (1 - subP) * 12);
+      g.strokeStyle = rim; g.lineWidth = 1.5;
     }
-    ctx.restore();
-  }
 
-  // Subtle thin audio ribbon at bottom
-  function drawSpectrum(t) {
-    const bars = 68;
-    const gap = Math.min(11, (W - 40) / bars);
-    const bw = Math.max(2.5, gap * 0.55);
-    const x0 = (W - bars * gap) / 2;
-    const baseY = H - 52;
-    for (let i = 0; i < bars; i++) {
-      const v = (!useSynth && freqData && !audio.paused && freezeT === null)
-        ? freqData[Math.floor((i / bars) * (freqData.length * 0.58))] / 255
-        : (0.14 + 0.36 * Math.abs(Math.sin(t * 4 + i * 0.3)) * (0.5 + kickEnv));
-      const h = Math.max(2, v * 26);
-      ctx.fillStyle = i % 3 === 0 ? `rgba(253,224,71,${0.36 + v * 0.55})` : `rgba(248,250,252,${0.25 + v * 0.55})`;
-      ctx.fillRect(x0 + i * gap, baseY - h, bw, h);
+    // Neck, head & flowing hair
+    g.fillRect(-9, -262, 18, 16);
+    g.save(); g.translate(turn * 9, -278); g.rotate(turn * 0.12);
+    g.beginPath(); g.ellipse(0, 0, 21, 25, 0, 0, TAU); draw();
+    if (Math.abs(turn) > 0.2) {
+      g.beginPath(); g.moveTo(turn * 18, -6); g.lineTo(turn * 28, 4); g.lineTo(turn * 17, 8); g.fill(); g.stroke();
     }
-  }
-
-  // --- Main Render Loop with Continuous Camera Breathing & Seamless Dual-Scene Transitions ---
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = freezeT !== null ? 0.016 : clamp((now - (prevNow || now)) / 1000, 0.001, 0.05);
-    prevNow = now;
-
-    const t = freezeT !== null ? freezeT : (started ? (audio.currentTime || 0) : ((now * 0.0004) % 10));
-    sampleBeat(t, dt);
-
-    const idx = Math.max(0, D.scenes.findIndex((s) => t >= s.s && t < s.e));
-    const sc = D.scenes[idx] || D.scenes[D.scenes.length - 1];
-    const nextSc = D.scenes[idx + 1];
-    const inTrans = nextSc && (sc.e - t) < TR;
-
-    // Step particles ONCE per frame with scene-aware bullet-time speed
-    let rainSpd = 1;
-    if (sc.type === 'waterfront') rainSpd = t < sc.dropAt && t > sc.dropAt - 1.5 ? 0.08 : (t >= sc.dropAt ? 1.55 : 0.75);
-    else if (sc.type === 'gravity' && t >= sc.slamAt && t < sc.slamAt + 1.0) rainSpd = 0.1;
-    stepParticles(t, dt, rainSpd);
-
-    // Continuous smooth organic camera breathing + 808 kick zoom-punch + Gravity Slam recoil
-    ctx.save();
-    const slamRecoil = (t >= 107.48 && t < 108.4) ? Math.exp(-(t - 107.48) * 9) * Math.sin(t * 55) * 9 : 0;
-    const camScale = 1.038 + kickEnv * 0.025;
-    const camX = Math.sin(t * 0.85) * 6 + Math.cos(t * 0.5) * 4;
-    const camY = Math.cos(t * 0.72) * 5 + slamRecoil;
-    const camRot = Math.sin(t * 0.45) * 0.0045;
-    ctx.translate(W * 0.5 + camX, H * 0.5 + camY);
-    ctx.rotate(camRot);
-    ctx.scale(camScale, camScale);
-    ctx.translate(-W * 0.5, -H * 0.5);
-
-    if (!inTrans) {
-      renderSceneTo(ctx, sc, t, dt);
+    const h = Math.sin(t * 3) * 5 + (walk ? 7 : 0);
+    g.beginPath();
+    if (girl) {
+      g.moveTo(-23, -4); g.bezierCurveTo(-24, -36, 24, -36, 23, -4);
+      g.quadraticCurveTo(27, 22, 33 + h, 38); g.quadraticCurveTo(8, 30, 0, 36);
+      g.quadraticCurveTo(-18, 30, -30 + h * 0.6, 40); g.quadraticCurveTo(-26, 18, -23, -4);
     } else {
-      // Seamless full-bleed dual-scene transition compositor!
-      const tp = easeInOut(1 - (sc.e - t) / TR);
-      renderSceneTo(ctx, sc, t, dt);
-      renderSceneTo(bctx, nextSc, t, dt);
+      g.moveTo(-22, 2); g.bezierCurveTo(-27, -34, 14, -42, 23, -16);
+      g.quadraticCurveTo(28 + h * 0.5, -12, 25 + h * 0.4, -6); g.lineTo(22, 8); g.quadraticCurveTo(0, 18, -22, 2);
+    }
+    draw();
+    if (girl) {
+      g.strokeStyle = AMBER; g.lineWidth = 5;
+      g.beginPath(); g.moveTo(-20, -14); g.quadraticCurveTo(0, -24, 21, -14); g.stroke();
+      ribbon(21, -14, t, 0.8);
+    }
+    g.restore();
 
-      if (sc.tr === 'whipZoom') {
-        ctx.save();
-        ctx.globalAlpha = tp;
-        // Incoming scene zooms IN from >= 1.0 so it ALWAYS fills 100% of the viewport (no floating box!)
-        const scIn = lerp(1.26, 1.0, tp);
-        ctx.translate(W * 0.5, H * 0.5); ctx.scale(scIn, scIn);
-        ctx.drawImage(buf, 0, 0, buf.width, buf.height, -W * 0.5, -H * 0.5, W, H);
-        ctx.restore();
-      } else if (sc.tr === 'iris') {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(W * 0.5, H * 0.5, tp * Math.hypot(W, H) * 0.65, 0, TAU);
-        ctx.clip();
-        ctx.drawImage(buf, 0, 0, buf.width, buf.height, 0, 0, W, H);
-        ctx.restore();
-      } else {
-        ctx.save();
-        ctx.globalAlpha = tp;
-        ctx.drawImage(buf, 0, 0, buf.width, buf.height, 0, 0, W, H);
-        ctx.restore();
-        if (sc.tr === 'lightLeak') {
-          const lx = lerp(-W * 0.3, W * 1.3, tp);
-          const lg = ctx.createRadialGradient(lx, H * 0.5, 10, lx, H * 0.5, W * 0.45);
-          lg.addColorStop(0, `rgba(253,224,71,${Math.sin(tp * Math.PI) * 0.72})`);
-          lg.addColorStop(0.5, `rgba(251,146,60,${Math.sin(tp * Math.PI) * 0.35})`);
-          lg.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = lg; ctx.fillRect(0, 0, W, H);
-        }
+    // Wet left shoulder sheen & droplets
+    if (wet > 0) {
+      g.save(); g.globalAlpha *= wet;
+      g.beginPath(); g.moveTo(-14, -249); g.bezierCurveTo(-sw, -245, -sw - 2, -228, -sw + 5, -196);
+      g.quadraticCurveTo(-30, -188, -12, -214); g.closePath();
+      g.fillStyle = '#2f6d99'; g.fill();
+      g.strokeStyle = '#d8f1ff'; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(-16, -248); g.bezierCurveTo(-sw, -245, -sw - 2, -228, -sw + 5, -198); g.stroke();
+      g.fillStyle = '#d8f1ff';
+      for (let i = 0; i < 5; i++) {
+        const k = (t * 0.9 + rnd(i)) % 1;
+        g.beginPath(); g.arc(-sw + 5 + rnd(i + 3) * 22, -238 + k * 75, 1.8, 0, TAU); g.fill();
+      }
+      g.restore();
+    }
+    g.restore();
+  }
+
+  function umbrella(hx, hy, s, ang, open, t, o = {}) {
+    g.save(); g.translate(hx, hy); g.scale(s, s); g.rotate(ang); g.lineCap = 'round';
+    g.strokeStyle = '#d6eaff'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(0, 22); g.lineTo(0, -200); g.stroke();
+    const R = lerp(13, 118, open), base = lerp(-55, -150, open), top = -212;
+    g.fillStyle = 'rgba(200,230,255,0.16)'; g.strokeStyle = '#e4f3ff'; g.lineWidth = 1.8;
+    g.beginPath(); g.moveTo(-R, base);
+    g.bezierCurveTo(-R * 0.9, top + 6, -R * 0.4, top, 0, top);
+    g.bezierCurveTo(R * 0.4, top, R * 0.9, top + 6, R, base);
+    for (let i = 4; i >= 0; i--) {
+      const a = -R + i * R * 0.4;
+      g.quadraticCurveTo(a + R * 0.2, base - 12 * open, a, base);
+    }
+    g.fill(); g.stroke();
+    g.globalAlpha *= 0.55; g.lineWidth = 1;
+    for (const k of [-0.6, -0.2, 0.2, 0.6]) {
+      g.beginPath(); g.moveTo(0, top); g.quadraticCurveTo(R * k, top + 14, R * k, base - 4); g.stroke();
+    }
+    g.globalAlpha = 0.9; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(-R * 0.68, base - 18 * open); g.quadraticCurveTo(-R * 0.5, top + 14, -R * 0.1, top + 7); g.stroke();
+    g.globalAlpha = 1;
+    if (o.drip) {
+      for (let i = 0; i < 7; i++) {
+        const k = (t * 1.3 + i / 7) % 1;
+        g.fillStyle = '#d8f1ff';
+        g.beginPath(); g.ellipse(-R + 3 + rnd(i) * 8, base + k * k * 95, 2, 3.8, -ang, 0, TAU); g.fill();
       }
     }
-    ctx.restore();
+    if (o.ghost > 0) {
+      g.globalAlpha = o.ghost; glow(R * 0.42, base - 30, 40, AMBER, 0.6 * o.ghost);
+      g.fillStyle = AMBER; g.beginPath(); g.arc(R * 0.42, base - 38, 11, 0, TAU); g.fill();
+      g.beginPath(); g.moveTo(R * 0.42 - 13, base - 38); g.quadraticCurveTo(R * 0.42 - 16, base - 14, R * 0.42 - 20, base - 12);
+      g.lineTo(R * 0.42 + 20, base - 12); g.quadraticCurveTo(R * 0.42 + 15, base - 22, R * 0.42 + 13, base - 38); g.fill();
+      g.beginPath(); g.ellipse(R * 0.42, base - 6, 24, 9, 0, Math.PI, 0); g.fill();
+      g.globalAlpha = 1;
+    }
+    if (o.ribbon) ribbon(0, -12, t);
+    g.restore();
+  }
 
+  function hero(x, y, s, o) {
+    const { t, tilt = 0, open = 0, wet = 0 } = o;
+    const hx = lerp(52, 28, open), hy = lerp(-140, -190, open);
+    person(x, y, s, { ...o, armR: [hx, hy] });
+    umbrella(x + hx * s, y + hy * s, s, open ? tilt : 0.06, open, t, { ribbon: true, drip: open > 0.9 && wet > 0, ghost: o.ghost || 0 });
+  }
+
+  function lock(cx, cy, k, shut, rust = 0, crack = 0) {
+    g.save(); g.translate(cx, cy); g.scale(k, k); g.lineCap = 'round';
+    g.strokeStyle = mix('#b8894a', '#6e4526', rust); g.lineWidth = 13;
+    g.save(); g.translate(0, lerp(-30, 0, shut));
+    g.beginPath(); g.moveTo(-30, 24); g.lineTo(-30, -18); g.arc(0, -18, 30, Math.PI, 0); g.lineTo(30, lerp(-6, 24, shut)); g.stroke();
+    g.restore();
+    const q = g.createLinearGradient(-48, 0, 48, 80);
+    q.addColorStop(0, mix('#d2a45c', '#7a4d2a', rust));
+    q.addColorStop(0.5, mix('#8a6330', '#54331b', rust));
+    q.addColorStop(1, '#3b2614');
+    g.fillStyle = q; g.beginPath(); g.roundRect(-48, 8, 96, 82, 12); g.fill();
+    g.strokeStyle = '#f1d49c'; g.lineWidth = 1.5; g.stroke();
+    g.fillStyle = '#21170c'; g.beginPath(); g.arc(0, 40, 8, 0, TAU); g.fill(); g.fillRect(-3, 44, 6, 20);
+    if (rust > 0) {
+      for (let i = 0; i < Math.floor(14 * rust); i++) {
+        g.fillStyle = `rgba(92,46,20,${0.35 + rnd(i) * 0.45})`;
+        g.beginPath(); g.arc(-38 + rnd(i + 3) * 76, 14 + rnd(i + 9) * 68, 3 + rnd(i + 1) * 5, 0, TAU); g.fill();
+      }
+    }
+    if (crack > 0) {
+      g.strokeStyle = `rgba(255,244,200,${crack})`; g.lineWidth = 2.6;
+      g.beginPath(); g.moveTo(-4, 8); g.lineTo(6, 30); g.lineTo(-8, 52); g.lineTo(4, 78); g.stroke();
+      glow(0, 44, 70 * crack, AMBER, 0.55 * crack);
+    }
+    g.restore();
+  }
+
+  function key(x, y, k) {
+    g.save(); g.translate(x, y); g.scale(k, k);
+    glow(14, 0, 46, AMBER, 0.45);
+    g.strokeStyle = '#f5cb78'; g.lineWidth = 6.5; g.lineCap = 'round';
+    g.beginPath(); g.arc(0, 0, 12, 0, TAU); g.moveTo(12, 0); g.lineTo(54, 0);
+    g.moveTo(40, 0); g.lineTo(40, 12); g.moveTo(52, 0); g.lineTo(52, 10); g.stroke();
+    g.restore();
+  }
+
+  function hand(x, y, k, fist) {
+    g.save(); g.translate(x, y); g.scale(k, k); g.lineCap = 'round'; g.lineJoin = 'round';
+    const part = (w, pts) => {
+      for (const [c, lw] of [['#bfe0ff', w + 3], ['#0a1118', w]]) {
+        g.strokeStyle = c; g.lineWidth = lw;
+        g.beginPath(); g.moveTo(pts[0], pts[1]); g.quadraticCurveTo(pts[2], pts[3], pts[4], pts[5]); g.stroke();
+      }
+    };
+    part(84, [110, 300, 60, 160, 20, 60]);
+    for (let i = 0; i < 4; i++) {
+      const bx = -18 + i * 22;
+      part(21, [bx, 60, lerp(bx - 34, bx - 8, fist), lerp(10, 0, fist), lerp(bx - 48, bx - 12, fist), lerp(-34, 48, fist)]);
+    }
+    part(26, [34, 90, lerp(-30, -55, fist), 90, lerp(-50, -16, fist), lerp(30, 56, fist)]);
+    g.restore();
+  }
+
+  // --- Shared Coordinates ---
+  const GY = () => H * (P ? 0.9 : 0.93);
+  const MX = () => P ? W * 0.43 : W * 0.31;
+  const MS = () => P ? 1.12 : 1.15;
+
+  // === ACT I: INTRO HOOK (0:00 – 0:29, Faithful to #3's Artistry) ===
+  function s1(t) {
+    sky('#0B141C', '#2b4154');
+    const sy = H * 0.47 - t * 0.5;
+    glow(W * 0.74, sy, 130, '#c9d6df', 0.35);
+    g.fillStyle = '#aebdc8'; g.beginPath(); g.arc(W * 0.74, sy, 34, 0, TAU); g.fill();
+    city(H * 0.66, 40, '#1b2d3d', '#46637a', 1.15);
+    city(H * 0.72, 300, '#122231', '#6f8da4', 0.8);
+    sign(W * (P ? 0.82 : 0.57), H * 0.47, 1);
+    g.fillStyle = '#09121a'; g.fillRect(0, H * 0.72, W, H);
+    for (let i = 0; i < 32; i++) {
+      const d = i % 2 ? 1 : -1, y = H * 0.74 + (i % 6) * H * 0.026;
+      const x = ((rnd(i) * W * 2 + d * t * (850 + rnd(i + 1) * 650)) % (W + 400) + W + 400) % (W + 400) - 200;
+      const q = g.createLinearGradient(x, 0, x - d * 150, 0);
+      const c = d > 0 ? '#eaf4ff' : RED;
+      q.addColorStop(0, c); q.addColorStop(1, c + '00');
+      g.strokeStyle = q; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x - d * 150, y); g.stroke();
+    }
+    const x = MX(), y = GY(), s = MS();
+    g.fillStyle = 'rgba(0,0,0,.45)';
+    g.beginPath(); g.moveTo(x - 25, y); g.lineTo(x + 30, y); g.lineTo(x + 230 + t * 8, H); g.lineTo(x + 110 + t * 8, H); g.fill();
+    g.fillStyle = '#0c1721'; g.fillRect(0, y, W, H - y);
+    hero(x, y, s, { t, open: 0 });
+    rail(y - 150 * s, '#1f374a');
+  }
+
+  function s2(t) {
+    sky('#0B141C', '#1d3244'); city(H * 0.7, 90, '#132230', '#3f5a70', 1.2); sign(W * 0.86, H * 0.22, 0.8);
+    const y = GY(), s = MS(), x = MX(); street(y - 30, t, '#0b1620');
+    const open = ease(seg(t, 7, 7.9)), tilt = ease(seg(t, 7.7, 8.9)) * 0.39, turn = ease(seg(t, 6.4, 6.9)) * (1 - seg(t, 8, 8.6));
+    const u = seg(t, 5.5, 9.2);
+    for (let i = 0; i < 2; i++) person(lerp(-220, W + 180, u) + i * 80, y - 22, s * 0.86, { t: t + i, walk: t * 7 + i * 2, fill: '#16273a', rim: '#5c7d99', alpha: 0.85 });
+    const wa = seg(t, 5.9, 6.4) * (1 - seg(t, 7.2, 7.8));
+    if (wa > 0) {
+      g.save(); g.globalAlpha = wa; g.strokeStyle = '#dff1ff'; g.lineWidth = 2; g.beginPath();
+      const sx = x - 190, ex = x - 190 + 380 * seg(t, 5.9, 7.4);
+      for (let px = sx; px < ex; px += 4) {
+        const yy = y - 285 * s + Math.sin(px * 0.09 + t * 14) * 13 * Math.sin(Math.PI * (px - sx) / 380);
+        px === sx ? g.moveTo(px, yy) : g.lineTo(px, yy);
+      }
+      g.stroke(); g.restore();
+    }
+    hero(x, y, s, { t, open, tilt, turn, wet: seg(t, 8.6, 10), ghost: seg(t, 8.6, 9.2) * (1 - seg(t, 9.8, 10.2)) * 0.85 });
+    rain(t, seg(t, 5.5, 6.8));
+  }
+
+  function s3(t) {
+    sky('#1a1330', '#3b2140'); city(H * 0.62, 200, '#1c1a35', '#d98b5a', 1.2); sign(W * 0.1, H * 0.2, 1); sign(W * 0.9, H * 0.28, 1);
+    const y = GY(), s = MS(), x = MX();
+    for (let i = 0; i < 9; i++) {
+      const lx = (i + 0.5) * W / 9;
+      g.fillStyle = RED; glow(lx, H * 0.17 + Math.sin(i) * 8, 34, '#ff5a3c', 0.7);
+      g.beginPath(); g.ellipse(lx, H * 0.17 + Math.sin(i) * 8, 11, 14, 0, 0, TAU); g.fill();
+    }
+    street(y - 60, t, '#170f22');
+    g.fillStyle = 'rgba(230,230,240,.16)'; for (let i = -2; i < 14; i++) g.fillRect(i * W / 11, y - 18, W / 22, 26);
+    const cols = ['#d93829', AMBER, '#2aa6a0', '#a457c9', '#e2688f', '#3f7ee0'];
+    const r = lerp(0, 250 * s, ease(seg(t, 10.6, 12.2)));
+    const crowd = (front) => {
+      for (let i = front ? 1 : 0; i < 12; i += 2) {
+        const d = i % 4 < 2 ? 1 : -1, sp = 230 + rnd(i) * 190;
+        const px = ((rnd(i + 7) * W * 1.5 + d * t * sp) % (W + 300) + W + 300) % (W + 300) - 150;
+        const grey = clamp(1 - (Math.abs(px - x) - r * 0.55) / (r * 0.5 || 1)) * (r > 0);
+        for (let k = 2; k >= 0; k--) person(px - d * k * 22, y + (front ? 22 : -48), s * (front ? 0.95 : 0.74), { t: t + i, walk: t * 9 + i, fill: mix(cols[i % 6], '#1c2c3a', grey), rim: mix('#ffd9c4', '#49657b', grey), alpha: k ? 0.16 : 0.9 });
+      }
+    };
+    crowd(false);
+    g.save(); const q = g.createRadialGradient(x, y - 180 * s, r * 0.35, x, y - 180 * s, r + 1);
+    q.addColorStop(0, 'rgba(22,40,56,.93)'); q.addColorStop(1, 'rgba(22,40,56,0)');
+    g.fillStyle = q; g.fillRect(0, 0, W, H); g.restore();
+    hero(x, y, s, { t, open: 1, tilt: 0.39, wet: 1 });
+    rain(t, 0.8);
+    g.save(); g.globalAlpha = 0.25; crowd(true); g.restore();
+  }
+
+  function s4(t) {
+    sky('#0B141C', '#162635'); anshun(H * 0.3, '#13212e'); street(H * 0.76, t, '#08121a');
+    const cx = W * 0.44, cy = H * (P ? 0.52 : 0.48), k = P ? 1.3 : 1.45, shut = ease(seg(t, 16.9, 17.15)), fist = ease(seg(t, 18.2, 19));
+    g.save(); g.translate(Math.sin(t * 90) * 3 * (t > 17.1 && t < 17.4), 0);
+    rail(cy - 14 * k, '#2c485f');
+    lock(cx, cy, k, shut);
+    if (t < 17.9) {
+      const a = seg(t, 15.4, 16.6), b = seg(t, 17.35, 17.9);
+      hand(cx + 30 * k, cy + lerp(300, 72, ease(a)) * k + b * 220, k, 0.75);
+    } else {
+      const up = ease(seg(t, 17.9, 18.35)), hy = cy + lerp(340, 128, up) * k;
+      hand(cx + 10 * k, hy, k, fist);
+      // Key drawn prominently on top so it reads clearly on mobile!
+      key(cx + lerp(-24, -46, fist) * k, hy + lerp(44, 58, fist) * k, k * 1.05);
+    }
+    g.restore();
+    const fl = t >= 17.15 ? 1 - seg(t, 17.15, 17.9) : 0;
+    if (fl > 0) glow(cx, cy + 20, 260 * (1.2 - fl), '#e8f6ff', fl);
+    g.save(); g.globalAlpha = 0.42 * seg(t, 17.1, 18.4); g.fillStyle = '#000'; g.translate(W / 2, H / 2); g.rotate(0.18);
+    for (let x = -W; x < W; x += 115) g.fillRect(x, -H, 32, H * 2); g.restore();
+    rain(t, 0.75);
+  }
+
+  function s5(t) {
+    sky('#0B141C', '#162635'); anshun(H * 0.48, '#14222f');
+    const y = GY(), s = MS(), x = MX(); street(y - 30, t, '#08121a');
+    const k = ease(seg(t, 20.5, 24.4));
+    hero(x, y, s, { t, open: 1, tilt: 0.39, wet: 1 });
+    rail(y - 150 * s, '#1f374a'); rain(t, 0.8);
+    const rx = x + (28 + Math.sin(0.39) * -12) * s, ry = y - (190 + 11) * s;
+    glow(rx, ry, 60 + k * k * Math.max(W, H) * 1.5, AMBER, 0.15 + k * 0.85);
+    g.fillStyle = `rgba(255,232,188,${seg(t, 23.5, 24.4)})`; g.fillRect(0, 0, W, H);
+  }
+
+  function s6(t) {
+    sky('#5a3a38', '#d99a5b'); glow(W * 0.75, H * 0.3, 320, '#ffe3ae', 0.7); city(H * 0.7, t * 30, '#7a4a3a', '#ffd690', 1);
+    const y = GY(), s = MS() * 0.96;
+    g.fillStyle = '#4a2d2a'; g.fillRect(0, y - 45, W, H);
+    g.fillStyle = 'rgba(255,225,180,.35)'; for (let i = 0; i < 9; i++) g.fillRect(W * 0.08, y - 40 + i * i * 2.2, W * 0.84, 3 + i * 1.3);
+    const take = ease(seg(t, 25.3, 26)), push = ease(seg(t, 26.6, 27.1)) * (1 - ease(seg(t, 27.3, 27.9)));
+    const run = t < 27.9 ? t * 10 : 0;
+    const x = (P ? W * 0.34 : W * 0.28) + seg(t, 24.4, 29) * W * 0.07, gx = x + (P ? 105 : 116) * s;
+    const tilt = lerp(0.1, lerp(0.39, 0.03, push), take);
+    const R = { fill: '#33201f', rim: '#ffd99a' };
+    const mine = 1 - take, hHer = [-46, -188], hHim = [28, -190];
+    const hx = lerp(gx + hHer[0] * s, x + hHim[0] * s, take), hy = y + lerp(hHer[1], hHim[1], take) * s;
+    person(gx, y, s * 0.94, { t, walk: run, girl: true, ...R, armL: mine > 0.5 ? [-65, -165] : null, armR: mine > 0.5 ? hHer : null });
+    person(x, y, s, { t, walk: run, ...R, armR: take > 0.5 ? hHim : [60, -170], wet: seg(t, 25.8, 26.6) });
+    umbrella(hx, hy, s, tilt, 1, t, { drip: take > 0.9, ribbon: true });
+    rain(t, 0.55);
+    if (t > 24.7 && t < 26.4) {
+      g.save(); g.globalAlpha = seg(t, 24.7, 25) * (1 - seg(t, 26, 26.4));
+      g.fillStyle = '#fff3da'; g.font = 'italic 20px "Be Vietnam Pro", sans-serif'; g.textAlign = 'center';
+      g.fillText('“Nhanh lên, ướt hết rồi!”', gx + 20 * s, y - 340 * s); g.restore();
+    }
+    g.fillStyle = `rgba(255,232,188,${1 - seg(t, 24.4, 25.1)})`; g.fillRect(0, 0, W, H);
+  }
+
+  // === ACT II: VERSE 1 & HOOK 1 (0:29 – 1:22) ===
+  function s7(t) { // Thành Đô đổi thay & hàng cây thưa dần (29.0 – 36.1)
+    const p = seg(t, 29, 36.1);
+    sky(mix('#2b2038', '#141e30', p), mix('#a85d4c', '#2a3d52', p));
+    city(H * 0.72, 120 + t * 18, mix('#2c1d30', '#132230', p), '#d99a55', 0.65 + p * 0.65);
+    const y = GY(), s = MS(), x = MX(); street(y - 30, t, '#0b1620');
+    // World-space thinning autumn trees
+    const cam = (t - 29) * 110;
+    for (let i = 0; i < 14; i++) {
+      const tx = i * 165 + i * i * 16 - cam;
+      if (tx < -100 || tx > W + 120) continue;
+      g.strokeStyle = '#0e1722'; g.lineWidth = 6;
+      g.beginPath(); g.moveTo(tx, y - 24); g.lineTo(tx, y - 210);
+      g.moveTo(tx, y - 130); g.lineTo(tx - 38, y - 175);
+      g.moveTo(tx, y - 150); g.lineTo(tx + 34, y - 190); g.stroke();
+    }
+    // Falling autumn leaves
+    for (let i = 0; i < 24; i++) {
+      const lx = ((rnd(i) * W - t * (55 + rnd(i + 2) * 45)) % W + W) % W;
+      const ly = ((rnd(i + 5) * H + t * (28 + rnd(i + 3) * 35)) % (H * 0.85));
+      g.fillStyle = i % 2 ? '#e07a38' : AMBER; g.globalAlpha = 0.7;
+      g.beginPath(); g.ellipse(lx, ly, 5, 2.5, t * 2 + i, 0, TAU); g.fill();
+    }
+    g.globalAlpha = 1;
+    hero(x, y, s, { t, open: 1, tilt: 0.39, wet: 0.6 });
+  }
+
+  function s8(t) { // Hoàng hôn tắt -> đêm mưa (36.1 – 42.7)
+    const p = ease(seg(t, 36.1, 40.5));
+    sky(mix('#2a1d35', '#09121c', p), mix('#d47c52', '#17283a', p));
+    const sy = lerp(H * 0.56, H * 0.78, p);
+    glow(W * 0.65, sy, 160, '#f5a264', 0.6 * (1 - p));
+    city(H * 0.72, 240 + t * 22, '#0f1c29', '#e2a65a', 1.15);
+    sign(W * 0.84, H * 0.25, 0.4 + p * 0.6);
+    const y = GY(), s = MS(), x = MX(); street(y - 30, t, '#0a141e');
+    hero(x, y, s, { t, walk: t * 5.2, open: 1, tilt: 0.39, wet: 1 });
+    rain(t, 0.3 + p * 0.65);
+  }
+
+  function s9(t) { // Sân ga Thành Đô: nguồn gốc chiếc ô + tấm vé 成都 (42.7 – 56.3)
+    sky('#0B141C', '#18293a'); city(H * 0.68, 400, '#101d2b', '#4d6c85', 1.0);
+    const y = GY(), s = MS() * 0.96, p = seg(t, 42.7, 56.3);
+    street(y - 45, t, '#0a141d');
+    // Train silhouette arriving & doors closing at 48.0s
+    const tx = lerp(-W * 0.6, W * 0.08, ease(seg(t, 42.7, 46.2)));
+    g.fillStyle = '#0e1924'; g.strokeStyle = '#3c5a72'; g.lineWidth = 2;
+    g.beginPath(); g.roundRect(tx, y - 280, W * 0.85, 220, 12); g.fill(); g.stroke();
+    for (let i = 0; i < 6; i++) {
+      g.fillStyle = 'rgba(242,196,110,0.45)';
+      g.fillRect(tx + 40 + i * 130, y - 230, 86, 68);
+    }
+    // Girl boarding at 44–48s, leaving the umbrella in his hand
+    if (t < 48.5) {
+      const fadeG = 1 - seg(t, 47.4, 48.5);
+      person(MX() + 115 * s, y - 16, s * 0.92, { t, girl: true, alpha: fadeG, rim: '#ffd99a' });
+    }
+    hero(MX(), y, s, { t, open: 1, tilt: 0.39, wet: 1 });
+    // White train headlight sweep across screen at 48.0–49.8s ("hợp rồi lại tan")
+    if (t > 47.8 && t < 50.0) {
+      const sw = seg(t, 47.8, 50.0);
+      const sx = lerp(-240, W + 240, sw);
+      const q = g.createLinearGradient(sx - 200, 0, sx + 200, 0);
+      q.addColorStop(0, 'rgba(255,250,235,0)'); q.addColorStop(0.5, `rgba(255,250,235,${(1 - sw) * 0.85})`); q.addColorStop(1, 'rgba(255,250,235,0)');
+      g.fillStyle = q; g.fillRect(sx - 200, 0, 400, H);
+    }
+    // Ticket 成都 softly visible after 49.6s
+    if (t > 49.6) {
+      const ta = seg(t, 49.6, 50.6) * (1 - seg(t, 55.2, 56.3));
+      g.save(); g.globalAlpha = ta; g.translate(W * 0.72, H * 0.68); g.rotate(-0.08);
+      g.fillStyle = '#e8dcc0'; g.beginPath(); g.roundRect(-64, -34, 128, 68, 6); g.fill();
+      g.fillStyle = '#3c2a16'; g.font = '700 22px "Be Vietnam Pro", sans-serif'; g.textAlign = 'center';
+      g.fillText('成都 · 02:17', 0, 6); g.restore();
+    }
+    rain(t, 0.75);
+  }
+
+  function s10(t) { // Hook 1A: Ngã tư động + nhầm bóng tóc ngang vai (56.3 – 69.9)
+    s3(t);
+    const y = GY(), s = MS();
+    const gx = lerp(W + 80, -120, seg(t, 59.0, 66.0));
+    person(gx, y - 14, s * 0.9, { t, walk: t * 8, girl: true, rim: '#ffd99a', alpha: 0.75 });
+  }
+
+  function s11(t) { // Hook 1B: Ổ khóa rỉ sét trên Cầu An Thuận (69.9 – 82.5)
+    sky('#081018', '#142333'); anshun(H * 0.32, '#101d29'); street(H * 0.78, t, '#071018');
+    const cx = W * 0.44, cy = H * 0.5, k = P ? 1.4 : 1.65;
+    const rust = ease(seg(t, 69.9, 81.0));
+    g.save(); g.translate(Math.sin(t * 70) * bass * 6, Math.cos(t * 60) * bass * 4);
+    rail(cy - 14 * k, '#253d52');
+    lock(cx, cy, k, 1, rust, 0);
+    g.restore();
+    rain(t, 0.85);
+  }
+
+  // === ACT II-B: DROP 1:27, VERSE 2, HOOK 2 (1:22 – 2:20) ===
+  function s12(t) { // Cầu An Thuận / Sông Cẩm Giang Bullet-Time Drop at 87.0s (82.5 – 91.2)
+    sky('#071018', '#132436'); anshun(H * 0.36, '#0e1b26');
+    const wy = H * 0.62;
+    street(wy, t, '#08131d');
+    const x = MX(), s = MS() * 0.92;
+    // Slight nudge straight right before 87.0s then stops!
+    const nudge = Math.sin(seg(t, 85.2, 86.8) * Math.PI) * 0.22;
+    const tilt = 0.39 - nudge;
+    hero(x, wy + 12, s, { t, open: 1, tilt, wet: 1 });
+    // Inverted water reflection showing the tilted umbrella!
+    g.save(); g.globalAlpha = 0.42; g.translate(0, wy * 2 + 24); g.scale(1, -0.82);
+    hero(x, wy + 12, s, { t, open: 1, tilt, wet: 0 });
+    g.restore();
+    // Bullet-time rain slows down right before 87.0s!
+    const rSpd = t < 87.0 ? lerp(0.8, 0.06, ease(seg(t, 83.5, 86.8))) : 1.3;
+    rain(t, 0.85, 135, rSpd);
+    // Exact 1:27 (87.0s) ripple shattering the reflection!
+    if (t >= 87.0) {
+      const rp = seg(t, 87.0, 90.5);
+      for (let i = 0; i < 3; i++) {
+        const rr = (rp * 280 - i * 45);
+        if (rr <= 0) continue;
+        g.strokeStyle = `rgba(200,234,255,${(1 - rp) * 0.8})`; g.lineWidth = 2.5 - i * 0.6;
+        g.beginPath(); g.ellipse(x + 60, wy + 95, rr, rr * 0.3, 0, 0, TAU); g.stroke();
+      }
+    }
+  }
+
+  function s13(t) { // Quán trà hè phố Thành Đô với bạn bè (91.2 – 107.3)
+    sky('#0c141d', '#1c2530'); city(H * 0.68, 520, '#121d28', '#d99a55', 1.0);
+    const y = GY(), s = MS() * 0.96, x = MX();
+    // Warm glowing tea-house lantern & window frame
+    glow(x - 40, y - 260 * s, 210, AMBER, 0.42);
+    g.fillStyle = RED; g.beginPath(); g.ellipse(x - 40, y - 290 * s, 14, 18, 0, 0, TAU); g.fill();
+    street(y - 30, t, '#0b141c');
+    // Two friends seated / standing softly beside him
+    person(x - 95 * s, y - 10, s * 0.88, { t: t + 1, fill: '#151f2b', rim: '#f0c67d', alpha: 0.78 });
+    person(x + 98 * s, y - 10, s * 0.88, { t: t + 2, fill: '#151f2b', rim: '#f0c67d', alpha: 0.78 });
+    hero(x, y, s, { t, open: 0, wet: 0.35 });
+    rain(t, 0.65);
+  }
+
+  function s14(t) { // "Nặng hơn cả yêu là THƯƠNG" (107.3 – 111.2)
+    sky('#291c22', '#704938'); glow(W * 0.4, H * 0.45, 280, AMBER, 0.45);
+    const y = GY(), s = MS() * 0.98, x = MX();
+    street(y - 35, t, '#1d1418');
+    // Brief warm memory: she leans resting under shelter while he shields her, left shoulder soaked
+    person(x + 95 * s, y + 18, s * 0.88, { t, girl: true, fill: '#26181a', rim: '#ffd99a' });
+    hero(x, y, s, { t, open: 1, tilt: 0.42, wet: 1, fill: '#211518', rim: '#ffd99a' });
+    rain(t, 0.55, 110, 0.25);
+    // Heavy golden shockwave ripple right on "THƯƠNG"
+    const rp = seg(t, 107.6, 110.6);
+    if (rp > 0) {
+      g.strokeStyle = `rgba(242,184,75,${(1 - rp) * 0.9})`; g.lineWidth = 3;
+      g.beginPath(); g.ellipse(x + 20, y - 8, rp * 340, rp * 85, 0, 0, TAU); g.stroke();
+    }
+  }
+
+  function s15(t) { // Hook 2A: Đỉnh điểm nhiễu loạn — Dutch Angle (111.2 – 124.8)
+    g.save();
+    g.translate(W / 2, H / 2); g.rotate(0.062 + Math.sin(t * 2) * 0.01); g.translate(-W / 2, -H / 2);
+    s3(t);
+    rain(t, 1.0, 160, 1.35);
+    // Red traffic light glowing ominously ahead
+    glow(W * 0.82, H * 0.28, 70, RED, 0.7 + bass * 0.3);
+    g.fillStyle = RED; g.beginPath(); g.arc(W * 0.82, H * 0.28, 12, 0, TAU); g.fill();
+    g.restore();
+  }
+
+  function s16(t) { // Hook 2B: Ổ khóa rạn nứt sáng rực (124.8 – 140.0)
+    sky('#070d14', '#131d2b'); anshun(H * 0.32, '#0d1824'); street(H * 0.78, t, '#060c12');
+    const cx = W * 0.44, cy = H * 0.5, k = P ? 1.45 : 1.7;
+    const crack = ease(seg(t, 126.0, 136.0));
+    g.save(); g.translate(Math.sin(t * 85) * bass * 8, Math.cos(t * 75) * bass * 6);
+    rail(cy - 14 * k, '#223647');
+    lock(cx, cy, k, 1, 0.9, crack);
+    g.restore();
+    rain(t, 0.95, 150, 1.2);
+  }
+
+  // === ACT III: BRIDGE & OUTRO (2:20 – 3:22) ===
+  function s17(t) { // Ngã tư đèn đỏ -> Tự mở khóa & Dựng thẳng ô 0° trong mưa! (140.0 – 152.5)
+    sky('#0B141C', '#1b2d3e'); city(H * 0.65, 620, '#12212f', '#52738c', 1.1);
+    const y = GY(), s = MS(), x = MX(); street(y - 45, t, '#0a141d');
+    // Red traffic signal
+    glow(W * 0.52, H * 0.24, 58, RED, 0.85);
+    g.fillStyle = RED; g.beginPath(); g.arc(W * 0.52, H * 0.24, 10, 0, TAU); g.fill();
+    // Across the street: new man tilting umbrella to shield her dry & peaceful
+    const coupleAlpha = 1 - seg(t, 147.2, 148.6);
+    if (coupleAlpha > 0.02) {
+      const rx = W * 0.74, ry = y - 48, rs = s * 0.78;
+      person(rx + 62 * rs, ry, rs * 0.94, { t, girl: true, rim: '#ffd99a', alpha: coupleAlpha });
+      hero(rx, ry, rs, { t, open: 1, tilt: 0.36, wet: 0, rim: '#bfe0ff', alpha: coupleAlpha });
+    }
+    // Cars streaking between them at 146–149s
+    if (t > 145.5 && t < 149.5) {
+      for (let i = 0; i < 6; i++) {
+        const cx = ((t * 1100 + i * 310) % (W + 400)) - 200;
+        const q = g.createLinearGradient(cx, 0, cx - 220, 0);
+        q.addColorStop(0, i % 2 ? '#fff4d6' : RED); q.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = q; g.fillRect(cx - 220, y - 65 + (i % 3) * 16, 220, 4);
+      }
+    }
+    // At 148.9s ("Rồi mới tự tin bước ra khỏi trói buộc"), he raises umbrella from 0.39 -> 0.0 straight!
+    const straighten = ease(seg(t, 148.9, 151.6));
+    const tilt = lerp(0.39, 0, straighten);
+    hero(x, y, s, { t, open: 1, tilt, wet: 1 - straighten * 0.4 });
+    // Brass key dropping into puddle at 148.5–150.5s
+    if (t > 148.0 && t < 151.5) {
+      const kp = seg(t, 148.0, 150.5);
+      key(x + 48 * s, lerp(y - 110 * s, y - 10, ease(kp)), 0.75);
+    }
+    rain(t, 0.75);
+  }
+
+  function s18(t) { // Bridge B: Ảo ảnh vũng nước & Đèn chuyển xanh (152.5 – 166.0)
+    const green = t >= 161.6;
+    sky(mix('#121e30', '#1a2c3e', seg(t, 152.5, 166)), mix('#2b3b4e', '#4d4854', seg(t, 152.5, 166)));
+    city(H * 0.65, 640, '#162433', '#7f9cb2', 1.1);
+    const y = GY(), s = MS(), x = MX(); street(y - 45, t, '#0c1620');
+    // Traffic light turns GREEN at 161.6s ("Còn giấc mơ của em giờ đã khác rồi")
+    const sigCol = green ? '#34d399' : RED;
+    glow(W * 0.52, H * 0.24, 58, sigCol, 0.85);
+    g.fillStyle = sigCol; g.beginPath(); g.arc(W * 0.52, H * 0.24, 10, 0, TAU); g.fill();
+    // Warm puddle reflection of the two sitting under sunset clouds
+    const refA = (1 - seg(t, 161.6, 164.0)) * 0.78;
+    if (refA > 0.02) {
+      g.save(); g.globalAlpha = refA;
+      glow(W * 0.58, y - 8, 180, AMBER, 0.65);
+      g.fillStyle = '#5a3a38'; g.beginPath(); g.ellipse(W * 0.58, y - 4, 160, 34, 0, 0, TAU); g.fill();
+      g.restore();
+    }
+    if (green) {
+      const rp = seg(t, 161.6, 165.5);
+      g.strokeStyle = `rgba(186,230,253,${(1 - rp) * 0.75})`; g.lineWidth = 2;
+      g.beginPath(); g.ellipse(W * 0.58, y - 4, rp * 240, rp * 55, 0, 0, TAU); g.stroke();
+    }
+    hero(x, y, s, { t, open: 1, tilt: 0, wet: 0.45 });
+    rain(t, 0.55);
+  }
+
+  function s19(t) { // Outro Hook: Bước qua vạch sang đường, mưa ngớt, khép ô, ruy-băng vàng còn nguyên (166.0 – 197.0)
+    const dawn = ease(seg(t, 174.0, 196.0));
+    sky(mix('#0d1926', '#283B52', dawn), mix('#1e3144', '#E8B892', dawn));
+    if (dawn > 0.2) glow(W * 0.62, H * 0.56, 300, '#ffdcb0', dawn * 0.72);
+    city(H * 0.68, 700 + (t - 166) * 16, mix('#122130', '#3d3952', dawn), '#f2cb8a', 1.0);
+    anshun(H * 0.5, mix('#142333', '#493f5a', dawn));
+    const y = GY(), s = MS(), x = lerp(MX(), W * 0.46, ease(seg(t, 171.0, 196.0)));
+    street(y - 40, t, mix('#0b1620', '#2b2d40', dawn));
+    g.fillStyle = 'rgba(255,245,230,.18)';
+    for (let i = 0; i < 10; i++) g.fillRect(i * W / 9, y - 16, W / 18, 22);
+    // Rain eases after 180s; he smoothly folds umbrella from 184–189s while amber ribbon stays fluttering!
+    const open = 1 - ease(seg(t, 184.0, 189.0));
+    const walk = t > 171.0 ? t * 4.8 : 0;
+    hero(x, y, s, { t, walk, open, tilt: 0, wet: clamp(0.5 - dawn * 0.45), rim: mix('#bfe0ff', '#ffe2b8', dawn) });
+    rain(t, clamp(0.55 - dawn * 0.6));
+  }
+
+  function s20(t) { // Finale: Bình minh Thành Đô + Tiêu đề (197.0 – 202.0)
+    sky('#283B52', '#E8B892');
+    glow(W * 0.5, H * 0.52, 360, '#fff0d4', 0.75);
+    city(H * 0.7, 1180 + (t - 197) * 10, '#3d3952', '#f2cb8a', 0.95);
+    anshun(H * 0.52, '#493f5a');
+    const y = GY(), s = MS() * 0.95;
+    street(y - 38, t, '#2b2d40');
+    hero(W * 0.5, y, s, { t, walk: t * 4.2, open: 0, tilt: 0, wet: 0, rim: '#ffe2b8' });
+
+    const a = ease(seg(t, 197.2, 198.6)) * (1 - seg(t, 200.6, 202.0));
+    g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#fff9ef'; g.font = `800 ${P ? 46 : 74}px "Be Vietnam Pro", sans-serif`;
+    g.fillText('THÀNH ĐÔ', W * 0.5, H * 0.3);
+    g.fillStyle = AMBER; g.font = `600 ${P ? 14 : 18}px "JetBrains Mono", monospace`;
+    g.fillText('GURBANE  ·  KÝ ỨC VẸN NGUYÊN', W * 0.5, H * 0.3 + (P ? 44 : 58));
+    g.restore();
+  }
+
+  // --- Rule of Thirds Kinetic Lyrics (Zero Overlap with Hero!) ---
+  function drawLyrics(t) {
+    const c = D.lyrics.find((l) => t >= l.a && t < l.b);
+    if (!c) return;
+    const size = P ? 25 : 34;
+    const maxW = P ? W * 0.86 : W * 0.4;
+    const cx = P ? W * 0.5 : W * 0.73;
+    const cy = P ? H * 0.14 : H * 0.38;
+
+    g.save();
+    g.font = `700 ${size}px "Be Vietnam Pro", sans-serif`;
+    g.textBaseline = 'middle'; g.textAlign = 'left';
+    const words = c.text.split(/\s+/), rows = [[]];
+    for (const w of words) {
+      const r = rows[rows.length - 1];
+      if (r.length && g.measureText([...r, w].join(' ')).width > maxW) rows.push([w]);
+      else r.push(w);
+    }
+    const dur = (c.b - c.a) * 0.75;
+    let n = 0;
+    const fadeOut = 1 - seg(t, c.b - 0.22, c.b);
+    rows.forEach((r, ri) => {
+      let x = cx - g.measureText(r.join(' ')).width / 2;
+      for (const w of r) {
+        const k = ease(seg(t, c.a + dur * n / words.length, c.a + dur * n / words.length + 0.22));
+        const y = cy + ri * size * 1.35 - (1 - k) * 6 - bass * 4 * k;
+        g.globalAlpha = lerp(0.18, 1, k) * fadeOut;
+        g.fillStyle = 'rgba(5,9,13,0.65)'; g.fillText(w, x + 2, y + 2);
+        g.fillStyle = (c.accent && w.toUpperCase() === 'THƯƠNG') ? AMBER : '#f1f7fd';
+        g.fillText(w, x, y);
+        x += g.measureText(w + ' ').width;
+        n++;
+      }
+    });
+    if (c.sub) {
+      const sk = ease(seg(t, c.a + Math.min(0.45, (c.b - c.a) * 0.2), c.a + Math.min(0.85, (c.b - c.a) * 0.45)));
+      g.textAlign = 'center';
+      g.font = `italic 400 ${P ? 17 : 22}px "Be Vietnam Pro", sans-serif`;
+      g.globalAlpha = sk * fadeOut * 0.92;
+      const sy = cy + rows.length * size * 1.35 + 8 - (1 - sk) * 6;
+      g.fillStyle = 'rgba(5,9,13,0.65)'; g.fillText(c.sub, cx + 1.5, sy + 1.5);
+      g.fillStyle = AMBER; g.fillText(c.sub, cx, sy);
+    }
+    g.restore();
+  }
+
+  // --- Scene Timeline ---
+  const SCENES = [
+    [0, s1], [5.5, s2], [10.2, s3], [15.1, s4], [20.5, s5], [24.4, s6],
+    [29.0, s7], [36.1, s8], [42.7, s9], [56.3, s10], [69.9, s11],
+    [82.5, s12], [91.2, s13], [107.3, s14], [111.2, s15], [124.8, s16],
+    [140.0, s17], [152.5, s18], [166.0, s19], [197.0, s20],
+  ];
+
+  function render(t) {
+    g.setTransform(SC, 0, 0, SC, 0, 0);
+    let i = SCENES.length - 1;
+    while (i > 0 && t < SCENES[i][0]) i--;
+    const sStart = SCENES[i][0];
+    const sEnd = SCENES[i + 1] ? SCENES[i + 1][0] : D.duration;
+
+    g.save();
+    const z = 1 + 0.032 * seg(t, sStart, sEnd) + bass * 0.008;
+    g.translate(W / 2, H / 2); g.scale(z, z); g.translate(-W / 2, -H / 2);
+    SCENES[i][1](t);
+    g.restore();
+
+    // Smooth dark dissolve between cuts (except warm flash at s5->s6)
+    const d = t - sStart;
+    if (i > 0 && i !== 5 && d < 0.3) {
+      g.fillStyle = `rgba(5,9,13,${1 - d / 0.3})`;
+      g.fillRect(0, 0, W, H);
+    }
+
+    if (started) drawLyrics(t);
+
+    const v = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.36, W / 2, H / 2, Math.max(W, H) * 0.78);
+    v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.52)');
+    g.fillStyle = v; g.fillRect(0, 0, W, H);
+  }
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const t = freezeT !== null ? freezeT : (started ? (audio.currentTime || 0) : ((now * 0.0003) % 5));
+    sampleBass(t);
+    render(t);
     if (started) {
-      drawKineticLyric(t);
-      drawSpectrum(t);
       const dur = audio.duration || D.duration;
       seekFill.style.width = `${clamp(t / dur) * 100}%`;
       seekBar.setAttribute('aria-valuenow', Math.floor(t));
@@ -875,8 +951,7 @@
     else if (e.key === 'f' || e.key === 'F') toggleFs();
   });
 
-  window.addEventListener('resize', resize);
   resize();
   syncPlayUI();
-  requestAnimationFrame(frame);
+  requestAnimationFrame(loop);
 })();
