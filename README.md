@@ -1,20 +1,21 @@
-# Thành Đô — Kinetic Code MV
+# Thành Đô — GUrbane | Kinetic Music Video
 
-Web MV tương tác cho ca khúc **Thành Đô (GUrbane)** lấy cảm hứng trực tiếp từ từng khung hình clip IT MV của `@trinhhaoit` — thuần HTML5 Canvas 2D + Web Audio API, chạy mượt 60fps, 0 thư viện ngoài, deploy thẳng lên GitHub Pages.
+Web MV tương tác độc bản cho ca khúc **Thành Đô (GUrbane)** — thuần HTML5 Canvas 2D + Web Audio API, 60fps, không dùng thư viện ngoài, deploy trực tiếp lên GitHub Pages.
 
-## 11 phân cảnh nghệ thuật
-1. **Code trên phố đêm mưa** + giọt nước khúc xạ + bộ đếm ký ức + cảnh báo đỏ glitch.
-2. **Chữ lớn phản chiếu mặt nước** (`KHÓA TRÁI CON TIM`, `DÀI NHƯ ĐÊM`).
-3. **Mắt ASCII siêu dày** chứa thành phố hoàng hôn & cặp đôi bên trong đồng tử.
-4. **Phố đêm mưa & cổng ánh sáng** gợn sóng trên mặt nước + tia sáng bay lên.
-5. **Ô cam phát sáng dưới mưa** có tia nước bắn + cặp đôi silhouette + code bên trái.
-6. **Đường hầm chữ viền neon** cyan/hồng xếp lớp đồng tâm + từ khóa vàng.
-7. **Trái tim ASCII siêu dày** ôm trái tim lõi hồng-vàng phát sáng + vòng nhịp tim ngoài.
-8. **Màn hình ECG y sinh** 2 lớp lưới (`72` xanh → `0` đỏ flatline + `Lỗi: thiếu một người`).
-9. **Chữ Dot-Matrix vỡ hạt** (`NẶNG HƠN CẢ YÊU`, `MỘT MÀU CÔ ĐƠN`) kèm mưa hạt hồng-trắng.
-10. **Cầu vồng 4 dải chữ cong** (`giấc mơ...`) bắc qua thành phố + phản chiếu dưới nước.
-11. **Bình minh hồng-vàng** tia nắng chéo + chữ `THÀNH ĐÔ` + con trỏ `em|` + chớp mí mắt khép màn.
+## Điểm nổi bật
+- **55 câu hát gốc khớp từng nhịp thở (`0:00 → 3:22`)** với Kinetic Lyric Engine lấy cảm hứng từ JIZURA (sáng dần từng từ theo tiến độ giọng hát, micro-drift liên tục, 4 phong cách `slice` / `punch` / `gravity` / `float`).
+- **9 thế giới hình tượng riêng của Thành Đô** (không sao chép motif bài khác):
+  1. Phố bokeh trăm ngàn sắc màu rút về đơn sắc (`một màu cô đơn`).
+  2. Khóa đồng hồ thiên văn chấp niệm (`khóa trái con tim`) + xoáy bụi ký ức.
+  3. Đại lộ 4 lớp parallax: hàng cây thu thưa dần, lá rơi, hoàng hôn tắt dần sang đêm đèn đường.
+  4. Những trang thư ký ức tụ lại rồi tan trong mưa (`chuyện hợp rồi lại tan`).
+  5. Đường hầm ánh sáng phối cảnh 3D theo nhịp Drill 808.
+  6. Sóng âm sông đêm Thành Đô + mưa bullet-time đóng băng trước cú drop.
+  7. Cú nén trọng lực `"Nặng hơn cả yêu là THƯƠNG"` kèm sóng xung kích vàng.
+  8. Bridge mây hoàng hôn mở lối & đường chân trời tách đôi 2 ngả (`giấc mơ đã khác`).
+  9. Bình minh crane-up trên phố cũ.
+- **Chuyển cảnh 2 lớp mượt `0.85s`** (`whipZoom`, `lightLeak`, `iris`, `crossfade`) + camera breathing êm + tách 2 dải beat 808 Kick & Snare.
 
 ## Điều khiển
-- Bấm **BẮT ĐẦU** để phát nhạc và MV.
+- Bấm **BẮT ĐẦU** để chạy nhạc và MV.
 - Phím tắt: `Space` (phát/tạm dừng), `M` (tắt/bật tiếng), `F` (toàn màn hình).
