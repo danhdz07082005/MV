@@ -1,919 +1,1029 @@
-(() => {
-  'use strict';
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-  const D = window.MV_DATA;
-  const canvas = document.getElementById('stage');
-  const ctx = canvas.getContext('2d', { alpha: false });
-  const audio = document.getElementById('audio');
-  const startScreen = document.getElementById('start-screen');
-  const endScreen = document.getElementById('end-screen');
-  const codeCard = document.getElementById('code-card');
-  const codeBody = document.getElementById('code-body');
-  const codeAlert = document.getElementById('code-alert');
-  const btnStart = document.getElementById('btn-start');
-  const btnReplay = document.getElementById('btn-replay');
-  const btnPlay = document.getElementById('btn-play');
-  const btnMute = document.getElementById('btn-mute');
-  const btnFs = document.getElementById('btn-fs');
-  const iconPlay = document.getElementById('icon-play');
-  const iconPause = document.getElementById('icon-pause');
-  const iconVol = document.getElementById('icon-vol');
-  const iconMuted = document.getElementById('icon-muted');
-  const seekBar = document.getElementById('seek-bar');
-  const seekFill = document.getElementById('seek-fill');
-  const timeNow = document.getElementById('time-now');
-  const timeTotal = document.getElementById('time-total');
+const D = window.MV_DATA;
+const stage = document.getElementById('stage');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const audio = document.getElementById('audio');
+const startScreen = document.getElementById('start-screen');
+const endScreen = document.getElementById('end-screen');
+const codeCard = document.getElementById('code-card');
+const codeBody = document.getElementById('code-body');
+const codeAlert = document.getElementById('code-alert');
+const btnStart = document.getElementById('btn-start');
+const btnReplay = document.getElementById('btn-replay');
+const btnPlay = document.getElementById('btn-play');
+const btnMute = document.getElementById('btn-mute');
+const btnFs = document.getElementById('btn-fs');
+const iconPlay = document.getElementById('icon-play');
+const iconPause = document.getElementById('icon-pause');
+const iconVol = document.getElementById('icon-vol');
+const iconMuted = document.getElementById('icon-muted');
+const seekBar = document.getElementById('seek-bar');
+const seekFill = document.getElementById('seek-fill');
+const timeNow = document.getElementById('time-now');
+const timeTotal = document.getElementById('time-total');
 
-  const TOKENS = ['e', 'm', 'a', 'n', 'h', '0', '1', '*', '+', ':', '/'];
-  const BARS = 72;
-  const TAU = Math.PI * 2;
-  const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
-  const lerp = (a, b, k) => a + (b - a) * k;
-  const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
-  const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const TAU = Math.PI * 2;
+const PCOUNT = 4400;
+const BARS = 72;
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
-  // Seeded deterministic PRNG for skyline/ASCII layout
-  const rng = (seed) => () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
+// --- Three.js Renderer + HDR Bloom ---
+const renderer = new THREE.WebGLRenderer({ canvas: stage, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
 
-  let W = 0, H = 0, dpr = 1;
-  let buildings = [], rain = [], drops = [], eyePts = [], heartPts = [], particles = [];
-  let audioCtx = null, analyser = null, freqData = null, useSynthBeat = false;
-  let bass = 0, mid = 0, started = false, ended = false, lastCodeKey = '';
-  let lastBurstIdx = -1, prevTime = 0, animFrame = 0;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#040814');
+scene.fog = new THREE.FogExp2('#081229', 0.022);
 
-  // --- Audio & Web Audio API setup ---
-  function initAudio() {
-    if (audioCtx) {
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-      return;
-    }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) { useSynthBeat = true; return; }
-    try {
-      audioCtx = new AC();
-      const src = audioCtx.createMediaElementSource(audio);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.78;
-      src.connect(analyser);
-      analyser.connect(audioCtx.destination);
-      freqData = new Uint8Array(analyser.frequencyBinCount);
-    } catch {
-      // Fallback for restricted/file:// contexts
-      useSynthBeat = true;
-    }
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 180);
+camera.position.set(0, 3, 20);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth / 2, window.innerHeight / 2), 0.42, 0.42, 0.58);
+composer.addPass(bloomPass);
+
+// --- 1. Unified 4,400-Glyph GPU Morphing Point Cloud ---
+function makeGlyphAtlas() {
+  const c = document.createElement('canvas');
+  c.width = 640; c.height = 64;
+  const g = c.getContext('2d');
+  const glyphs = ['e', 'm', 'a', 'n', 'h', '0', '1', '*', '+', '·'];
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  glyphs.forEach((ch, i) => {
+    const cx = i * 64 + 32;
+    const rad = g.createRadialGradient(cx, 32, 2, cx, 32, 28);
+    rad.addColorStop(0, 'rgba(255,255,255,0.38)');
+    rad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rad;
+    g.fillRect(i * 64, 0, 64, 64);
+    g.fillStyle = '#ffffff';
+    g.font = i === 9 ? '900 44px "JetBrains Mono", monospace' : '700 36px "JetBrains Mono", monospace';
+    g.fillText(ch, cx, 34);
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+}
+
+const rP = rng(202702);
+const shapesPos = Array.from({ length: 6 }, () => new Float32Array(PCOUNT * 3));
+const shapesCol = Array.from({ length: 6 }, () => new Float32Array(PCOUNT * 3));
+const aGlyph = new Float32Array(PCOUNT);
+const aRand = new Float32Array(PCOUNT);
+
+for (let i = 0; i < PCOUNT; i++) {
+  const i3 = i * 3;
+  aGlyph[i] = Math.floor(rP() * 10);
+  aRand[i] = rP();
+
+  // 0: City night bokeh & stardust
+  shapesPos[0][i3] = (rP() - 0.5) * 46;
+  shapesPos[0][i3 + 1] = rP() * 18 - 1;
+  shapesPos[0][i3 + 2] = (rP() - 0.5) * 52 - 6;
+  const c0 = rP();
+  const col0 = c0 < 0.35 ? [1.0, 0.78, 0.35] : c0 < 0.7 ? [0.28, 0.78, 1.0] : [0.96, 0.42, 0.72];
+  shapesCol[0].set(col0, i3);
+
+  // 1: 3D Parametric Memory Eye (concave almond + sunset iris + black pupil void)
+  const u = (rP() - 0.5) * 2; // [-1, 1]
+  const vLim = (1 - u * u) * 0.92;
+  const v = (rP() - 0.5) * 2 * vLim;
+  const dist = Math.hypot(u * 1.4, v * 1.05);
+  const ex = u * 9.5;
+  const ey = v * 4.8;
+  const ez = -Math.cos(clamp(dist, 0, 1.3) * 1.1) * 2.4 + (rP() - 0.5) * 0.35;
+  // Push pupil particles to iris ring so pupil stays a deep dark portal
+  if (dist < 0.22) {
+    const ang = rP() * TAU;
+    const rr = 0.24 + rP() * 0.22;
+    shapesPos[1][i3] = Math.cos(ang) * rr * 6.8;
+    shapesPos[1][i3 + 1] = Math.sin(ang) * rr * 4.4;
+    shapesPos[1][i3 + 2] = -1.6 + (rP() - 0.5) * 0.3;
+    shapesCol[1].set([1.0, 0.72, 0.28], i3);
+  } else {
+    shapesPos[1][i3] = ex;
+    shapesPos[1][i3 + 1] = ey;
+    shapesPos[1][i3 + 2] = ez;
+    if (dist < 0.48) shapesCol[1].set([1.0, 0.52, 0.25], i3);
+    else if (vLim - Math.abs(v) < 0.14) shapesCol[1].set([0.25, 0.85, 1.0], i3);
+    else shapesCol[1].set(u < 0 ? [0.96, 0.42, 0.72] : [0.42, 0.65, 1.0], i3);
   }
 
-  function sampleAudio(t) {
-    if (!useSynthBeat && analyser && freqData && !audio.paused) {
-      analyser.getByteFrequencyData(freqData);
-      let b = 0, m = 0;
-      for (let i = 0; i < 10; i++) b += freqData[i];
-      for (let i = 10; i < 40; i++) m += freqData[i];
-      const rawB = b / (10 * 255);
-      const rawM = m / (30 * 255);
-      if (rawB + rawM > 0.01) {
-        bass = lerp(bass, rawB, 0.35);
-        mid = lerp(mid, rawM, 0.25);
-        return;
+  // 2: 3D Volumetric Cracked Heart
+  const ht = rP() * TAU;
+  const shell = Math.pow(rP(), 0.38);
+  const hx = 16 * Math.pow(Math.sin(ht), 3) * 0.28 * shell;
+  const hy = (13 * Math.cos(ht) - 5 * Math.cos(2 * ht) - 2 * Math.cos(3 * ht) - Math.cos(4 * ht)) * 0.28 * shell + 0.8;
+  const hz = (rP() - 0.5) * 3.8 * (1 - shell * 0.55);
+  const isCrack = Math.abs(hx - Math.sin(hy * 1.4) * 0.35) < 0.24 && hy > -2.5 && hy < 3.2;
+  shapesPos[2][i3] = hx + (isCrack ? (hx > 0 ? 0.22 : -0.22) : 0);
+  shapesPos[2][i3 + 1] = hy;
+  shapesPos[2][i3 + 2] = hz;
+  if (isCrack) shapesCol[2].set([1.0, 0.98, 1.0], i3);
+  else if (shell < 0.55) shapesCol[2].set([1.0, 0.68, 0.42], i3);
+  else shapesCol[2].set([0.96, 0.24, 0.58], i3);
+
+  // 3: 360° Stardust Shatter Storm
+  const phi = Math.acos(2 * rP() - 1);
+  const theta = rP() * TAU;
+  const rad3 = 4 + Math.pow(rP(), 0.7) * 19;
+  shapesPos[3][i3] = rad3 * Math.sin(phi) * Math.cos(theta);
+  shapesPos[3][i3 + 1] = rad3 * Math.cos(phi) * 0.7 + 1.0;
+  shapesPos[3][i3 + 2] = rad3 * Math.sin(phi) * Math.sin(theta);
+  const c3 = rP();
+  shapesCol[3].set(c3 < 0.33 ? [0.96, 0.44, 0.72] : c3 < 0.66 ? [0.22, 0.78, 1.0] : [1.0, 0.86, 0.38], i3);
+
+  // 4: 3D Curved 5-Band Spectrum Rainbow Arch over Thành Đô
+  const band = i % 5;
+  const ang4 = Math.PI * (0.08 + rP() * 0.84);
+  const r4 = 14.2 - band * 0.85 + (rP() - 0.5) * 0.3;
+  shapesPos[4][i3] = Math.cos(ang4) * r4;
+  shapesPos[4][i3 + 1] = Math.sin(ang4) * r4 * 0.82 - 1.2;
+  shapesPos[4][i3 + 2] = -9.5 + (rP() - 0.5) * 1.6 - band * 0.4;
+  const rCols = [[0.96, 0.28, 0.42], [1.0, 0.56, 0.22], [1.0, 0.86, 0.28], [0.22, 0.78, 1.0], [0.68, 0.42, 0.98]];
+  shapesCol[4].set(rCols[band], i3);
+
+  // 5: Reformed Warm Golden Heart (Unbroken)
+  shapesPos[5][i3] = hx;
+  shapesPos[5][i3 + 1] = hy;
+  shapesPos[5][i3 + 2] = hz;
+  shapesCol[5].set(shell < 0.55 ? [1.0, 0.94, 0.72] : [1.0, 0.66, 0.24], i3);
+}
+
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(shapesPos[0]), 3));
+pGeo.setAttribute('aTarget', new THREE.BufferAttribute(new Float32Array(shapesPos[0]), 3));
+pGeo.setAttribute('aColA', new THREE.BufferAttribute(new Float32Array(shapesCol[0]), 3));
+pGeo.setAttribute('aColB', new THREE.BufferAttribute(new Float32Array(shapesCol[0]), 3));
+pGeo.setAttribute('aGlyph', new THREE.BufferAttribute(aGlyph, 1));
+pGeo.setAttribute('aRand', new THREE.BufferAttribute(aRand, 1));
+
+const pMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  uniforms: {
+    uAtlas: { value: makeGlyphAtlas() },
+    uMorph: { value: 1 },
+    uTime: { value: 0 },
+    uBass: { value: 0 },
+    uDesat: { value: 0 },
+    uDissolve: { value: 0 },
+    uPixelRatio: { value: renderer.getPixelRatio() },
+  },
+  vertexShader: `
+    attribute vec3 aTarget;
+    attribute vec3 aColA;
+    attribute vec3 aColB;
+    attribute float aGlyph;
+    attribute float aRand;
+    uniform float uMorph, uTime, uBass, uDissolve, uPixelRatio;
+    varying vec3 vCol;
+    varying float vGlyph, vAlpha;
+    void main() {
+      vec3 p = mix(position, aTarget, uMorph);
+      float w = sin(uTime * 1.8 + aRand * 6.2831);
+      p.y += w * 0.14 + uDissolve * (4.0 + aRand * 10.0);
+      p.x += cos(uTime * 1.3 + aRand * 6.2831) * (0.08 + uDissolve * 2.2);
+      p *= 1.0 + uBass * 0.08;
+      vCol = mix(aColA, aColB, uMorph);
+      vGlyph = aGlyph;
+      vAlpha = (0.58 + 0.42 * abs(w)) * (1.0 - uDissolve * 0.82);
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = clamp((105.0 + aRand * 75.0 + uBass * 42.0) * uPixelRatio / max(1.8, -mv.z), 2.5, 30.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D uAtlas;
+    uniform float uDesat;
+    varying vec3 vCol;
+    varying float vGlyph, vAlpha;
+    void main() {
+      vec2 uv = vec2((vGlyph + gl_PointCoord.x) / 10.0, 1.0 - gl_PointCoord.y);
+      vec4 tex = texture2D(uAtlas, uv);
+      if (tex.a < 0.08) discard;
+      float lum = dot(vCol, vec3(0.299, 0.587, 0.114));
+      vec3 col = mix(vCol, vec3(lum * 0.72, lum * 0.92, lum * 1.15), uDesat);
+      gl_FragColor = vec4(col * 0.76, tex.a * vAlpha * 0.62);
+    }
+  `,
+});
+const particleCloud = new THREE.Points(pGeo, pMat);
+scene.add(particleCloud);
+
+// --- 2. 3D Thành Đô Skyline (InstancedMesh + Procedural Window Shader) + Mirror Water Floor ---
+const cityGroup = new THREE.Group();
+const rC = rng(998877);
+const BCOUNT = 110;
+const bGeo = new THREE.BoxGeometry(1, 1, 1);
+const bMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uWarm: { value: 0 } },
+  vertexShader: `
+    varying vec2 vUv;
+    varying float vH;
+    varying vec3 vN;
+    void main() {
+      vUv = uv;
+      vN = normal;
+      vec4 wp = instanceMatrix * vec4(position, 1.0);
+      vH = wp.y;
+      gl_Position = projectionMatrix * modelViewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uWarm;
+    varying vec2 vUv;
+    varying float vH;
+    varying vec3 vN;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    void main() {
+      vec3 base = mix(vec3(0.025, 0.045, 0.095), vec3(0.08, 0.04, 0.08), uWarm);
+      if (abs(vN.y) < 0.5) {
+        vec2 grid = vec2(6.0, 14.0);
+        vec2 id = floor(vUv * grid);
+        vec2 f = fract(vUv * grid);
+        float h = hash(id + floor(vH));
+        float win = step(0.24, f.x) * step(f.x, 0.76) * step(0.22, f.y) * step(f.y, 0.78);
+        float lit = step(0.58, h) * (0.55 + 0.45 * sin(uTime * 1.4 + h * 18.0));
+        vec3 wCol = h > 0.78 ? vec3(0.38, 0.84, 1.0) : vec3(1.0, 0.76, 0.36);
+        base += wCol * win * lit * 1.15;
       }
+      gl_FragColor = vec4(base, 1.0);
     }
-    // Synthetic drill-like pulse fallback when muted/paused/blocked
-    const phase = (t * 2.25) % 1;
-    bass = Math.pow(1 - phase, 4) * (audio.paused ? 0.18 : 0.62);
-    mid = 0.25 + 0.15 * Math.sin(t * 3.1);
-  }
+  `,
+});
+const buildings = new THREE.InstancedMesh(bGeo, bMat, BCOUNT);
+const dummy = new THREE.Object3D();
+for (let i = 0; i < BCOUNT; i++) {
+  const side = i % 2 === 0 ? -1 : 1;
+  const x = side * (6.2 + rC() * 24);
+  const z = -65 + rC() * 92;
+  const w = 1.8 + rC() * 3.8;
+  const h = 4 + Math.pow(rC(), 1.3) * 20;
+  const d = 2.0 + rC() * 3.8;
+  dummy.position.set(x, h / 2 - 2.6, z);
+  dummy.scale.set(w, h, d);
+  dummy.updateMatrix();
+  buildings.setMatrixAt(i, dummy.matrix);
+}
+cityGroup.add(buildings);
 
-  // --- Procedural geometry builders ---
-  function buildScene() {
-    const r = rng(202701);
-    const horizon = H * 0.67;
+// Stylized Rim-Lit Chengdu Pagoda at horizon
+const pagoda = new THREE.Group();
+for (let t = 0; t < 4; t++) {
+  const rRoof = 2.8 - t * 0.48;
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(rRoof, 0.75, 6),
+    new THREE.MeshBasicMaterial({ color: '#0b1020' })
+  );
+  roof.position.y = t * 1.45;
+  pagoda.add(roof);
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(rRoof * 0.88, 0.045, 6, 24),
+    new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = t * 1.45 - 0.35;
+  pagoda.add(rim);
+}
+pagoda.position.set(0, -1.6, -42);
+cityGroup.add(pagoda);
 
-    buildings = [];
-    for (let x = -20; x < W + 40; ) {
-      const bw = 28 + r() * 68;
-      const bh = 60 + Math.pow(r(), 1.25) * (H * 0.42);
-      const layer = r() < 0.45 ? 0 : 1;
-      const isPagoda = x > W * 0.66 && x < W * 0.8 && buildings.every((b) => !b.pagoda);
-      const wins = [];
-      const cols = Math.max(2, Math.floor((bw - 10) / 11));
-      const rows = Math.max(3, Math.floor((bh - 16) / 14));
-      for (let cy = 0; cy < rows; cy++) {
-        for (let cx = 0; cx < cols; cx++) {
-          if (r() < 0.36) {
-            wins.push({
-              ox: 6 + cx * ((bw - 12) / cols),
-              oy: 10 + cy * 14,
-              w: 4 + r() * 3,
-              h: 5 + r() * 3,
-              warm: r() < 0.72,
-              tw: r() * TAU,
-            });
-          }
-        }
+// Wet Mirror Water Floor Shader
+const floorMat = new THREE.ShaderMaterial({
+  transparent: true,
+  uniforms: { uTime: { value: 0 }, uWarm: { value: 0 }, uBass: { value: 0 } },
+  vertexShader: `
+    varying vec2 vUv;
+    varying vec3 vW;
+    void main() {
+      vUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vW = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime, uWarm, uBass;
+    varying vec2 vUv;
+    varying vec3 vW;
+    void main() {
+      float dist = length(vW.xz) * 0.028;
+      float rip = sin(vW.z * 2.2 - uTime * 3.5 + sin(vW.x * 1.6)) * 0.5 + 0.5;
+      float streak = exp(-abs(vW.x) * 0.22) * (0.35 + 0.65 * rip);
+      vec3 cCool = vec3(0.14, 0.45, 0.85);
+      vec3 cWarm = vec3(1.0, 0.55, 0.24);
+      vec3 col = mix(cCool, cWarm, uWarm) * streak * (0.45 + uBass * 0.45);
+      float ring = smoothstep(0.06, 0.0, abs(fract(length(vW.xz) * 0.18 - uTime * 0.5) - 0.5)) * exp(-dist * 1.8);
+      col += vec3(0.55, 0.85, 1.0) * ring * 0.35;
+      gl_FragColor = vec4(col, clamp(0.88 - dist * 0.7, 0.0, 0.85));
+    }
+  `,
+});
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(140, 140), floorMat);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -2.6;
+scene.add(floor);
+scene.add(cityGroup);
+
+// Sun / Sunrise sphere
+const sunGroup = new THREE.Group();
+const sunMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(5.5, 28, 28),
+  new THREE.MeshBasicMaterial({ color: '#fdba74' })
+);
+sunGroup.add(sunMesh);
+sunGroup.position.set(0, 6, -56);
+scene.add(sunGroup);
+
+// --- 3. 3D GPU Rain (InstancedMesh) ---
+const RCOUNT = 420;
+const rainGeo = new THREE.PlaneGeometry(0.032, 1.45);
+const rainMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.55 } },
+  vertexShader: `
+    uniform float uTime;
+    varying float vA;
+    void main() {
+      vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      float spd = 16.0 + fract(instPos.x * 13.7) * 14.0;
+      float y = mod(instPos.y - uTime * spd + 14.0, 28.0) - 4.0;
+      vec3 pos = vec3(instPos.x + (y * 0.08), y, instPos.z) + position;
+      vA = 0.25 + 0.55 * (1.0 - abs(position.y));
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uOpacity;
+    varying float vA;
+    void main() { gl_FragColor = vec4(0.68, 0.88, 1.0, vA * uOpacity); }
+  `,
+});
+const rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, RCOUNT);
+for (let i = 0; i < RCOUNT; i++) {
+  dummy.position.set((rC() - 0.5) * 40, rC() * 26, (rC() - 0.5) * 44);
+  dummy.scale.set(1, 1, 1);
+  dummy.updateMatrix();
+  rainMesh.setMatrixAt(i, dummy.matrix);
+}
+scene.add(rainMesh);
+
+// --- 4. Artistic 3D Props: Lock Cage, Glowing Amber Umbrella, Sonic Rings, 3D ECG ---
+// 4a. Lock Cage (Shot 02 & 08)
+const cageGroup = new THREE.Group();
+const cageWire = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(2.5, 1),
+  new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true, transparent: true, opacity: 0.65 })
+);
+const cageCore = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.95, 2),
+  new THREE.MeshBasicMaterial({ color: '#f43f5e' })
+);
+const cageBand1 = new THREE.Mesh(
+  new THREE.TorusGeometry(3.4, 0.04, 8, 64),
+  new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+);
+const cageBand2 = cageBand1.clone();
+cageBand2.rotation.x = Math.PI / 2;
+cageGroup.add(cageWire, cageCore, cageBand1, cageBand2);
+cageGroup.position.set(0, 1.8, 0);
+scene.add(cageGroup);
+
+// 4b. Sculptural Glowing Amber Umbrella (Shot 04 — NO ugly stick figures!)
+const umbrellaGroup = new THREE.Group();
+const canopyMat = new THREE.ShaderMaterial({
+  transparent: true,
+  side: THREE.DoubleSide,
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: `
+    varying vec3 vN, vV;
+    void main() {
+      vN = normalize(normalMatrix * normal);
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vV = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    varying vec3 vN, vV;
+    void main() {
+      float fres = pow(1.0 - abs(dot(vN, vV)), 2.2);
+      vec3 col = mix(vec3(0.82, 0.42, 0.06), vec3(1.0, 0.86, 0.42), fres);
+      gl_FragColor = vec4(col * 0.88, 0.48 + fres * 0.42);
+    }
+  `,
+});
+const canopy = new THREE.Mesh(new THREE.SphereGeometry(2.8, 32, 16, 0, TAU, 0, Math.PI * 0.46), canopyMat);
+canopy.position.y = 2.4;
+const canopyRim = new THREE.Mesh(
+  new THREE.TorusGeometry(2.78, 0.045, 8, 48),
+  new THREE.MeshBasicMaterial({ color: '#fef08a' })
+);
+canopyRim.rotation.x = Math.PI / 2;
+canopyRim.position.y = 2.72;
+const shaft = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.045, 0.045, 4.6, 8),
+  new THREE.MeshBasicMaterial({ color: '#fde68a' })
+);
+shaft.position.y = 2.5;
+const lightCone = new THREE.Mesh(
+  new THREE.ConeGeometry(4.2, 6.2, 32, 1, true),
+  new THREE.MeshBasicMaterial({ color: '#f59e0b', transparent: true, opacity: 0.07, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+);
+lightCone.position.y = 0.2;
+umbrellaGroup.add(canopy, canopyRim, shaft, lightCone);
+umbrellaGroup.position.set(0, -0.4, 0);
+scene.add(umbrellaGroup);
+
+// 4c. Sonic 808 Bass Rings (Shot 05, 06, 08, 12, 13, 15A)
+const ringsGroup = new THREE.Group();
+const sonicRings = [];
+for (let i = 0; i < 10; i++) {
+  const m = new THREE.Mesh(
+    new THREE.TorusGeometry(3.2 + (i % 3) * 0.9, 0.045, 8, 64),
+    new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? '#38bdf8' : '#f43f5e', transparent: true, opacity: 0.72 })
+  );
+  m.position.z = -i * 5.2;
+  ringsGroup.add(m);
+  sonicRings.push(m);
+}
+scene.add(ringsGroup);
+
+// 4d. 3D Perspective ECG Monitor (Shot 09)
+const ecgGroup = new THREE.Group();
+const ecgGrid = new THREE.GridHelper(32, 32, '#14532d', '#0b2e1b');
+ecgGrid.position.y = -2.2;
+ecgGroup.add(ecgGrid);
+
+const ECG_PTS = 140;
+const ecgPos = new Float32Array(ECG_PTS * 3);
+const ecgGeo = new THREE.BufferGeometry();
+ecgGeo.setAttribute('position', new THREE.BufferAttribute(ecgPos, 3));
+const ecgMat = new THREE.LineBasicMaterial({ color: '#22c55e' });
+const ecgLine = new THREE.Line(ecgGeo, ecgMat);
+ecgGroup.add(ecgLine);
+
+// Floating BPM readout texture
+const bpmCanvas = document.createElement('canvas');
+bpmCanvas.width = 512; bpmCanvas.height = 256;
+const bpmCtx = bpmCanvas.getContext('2d');
+const bpmTex = new THREE.CanvasTexture(bpmCanvas);
+const bpmPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(4.2, 2.1),
+  new THREE.MeshBasicMaterial({ map: bpmTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })
+);
+bpmPlane.position.set(5.4, 3.0, -1.5);
+ecgGroup.add(bpmPlane);
+let lastBpmState = '';
+function drawBpm(crashed) {
+  const st = crashed ? '00' : '72';
+  if (st === lastBpmState) return;
+  lastBpmState = st;
+  bpmCtx.clearRect(0, 0, 512, 256);
+  bpmCtx.textAlign = 'right';
+  bpmCtx.fillStyle = crashed ? '#ef4444' : '#22c55e';
+  bpmCtx.font = '700 132px "JetBrains Mono", monospace';
+  bpmCtx.fillText(st, 480, 145);
+  bpmCtx.fillStyle = 'rgba(226,232,240,0.8)';
+  bpmCtx.font = '600 32px "JetBrains Mono", monospace';
+  bpmCtx.fillText(crashed ? 'BPM · FLATLINE' : 'BPM · ONLINE', 480, 200);
+  bpmTex.needsUpdate = true;
+}
+scene.add(ecgGroup);
+
+// --- 5. Diegetic 3D Kinetic Typography (Hi-DPI CanvasTexture + Chromatic/Bend Shader) ---
+const txtCanvas = document.createElement('canvas');
+txtCanvas.width = 2048; txtCanvas.height = 512;
+const tctx = txtCanvas.getContext('2d');
+const txtTex = new THREE.CanvasTexture(txtCanvas);
+txtTex.minFilter = THREE.LinearFilter;
+
+const txtMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uMap: { value: txtTex },
+    uAlpha: { value: 0 },
+    uChroma: { value: 0 },
+    uBend: { value: 0 },
+    uRipple: { value: 0 },
+    uTime: { value: 0 },
+  },
+  vertexShader: `
+    uniform float uBend;
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      if (uBend > 0.01) {
+        float ang = p.x * 0.16 * uBend;
+        float r = 6.2;
+        p.x = sin(ang) * r;
+        p.z += (cos(ang) - 1.0) * r * uBend;
       }
-      buildings.push({ x, w: bw, h: isPagoda ? H * 0.34 : bh, y: horizon, layer, pagoda: isPagoda, wins });
-      x += bw - (r() * 14);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
     }
-    buildings.sort((a, b) => a.layer - b.layer);
-
-    rain = Array.from({ length: Math.min(200, Math.floor((W * H) / 7000)) }, () => ({
-      x: r() * W,
-      y: r() * H,
-      len: 14 + r() * 26,
-      spd: 460 + r() * 440,
-      a: 0.14 + r() * 0.32,
-    }));
-
-    drops = Array.from({ length: 16 }, () => ({
-      x: r() * W,
-      y: r() * H * 0.9,
-      r: 3 + r() * 9,
-      a: 0.16 + r() * 0.25,
-      vy: 4 + r() * 12,
-    }));
-
-    // ASCII Eye point cloud (normalized [-1, 1])
-    eyePts = [];
-    for (let gy = -14; gy <= 14; gy++) {
-      for (let gx = -28; gx <= 28; gx++) {
-        const nx = gx / 26;
-        const ny = gy / 13;
-        const curve = 1 - nx * nx;
-        if (curve <= 0) continue;
-        const ay = Math.abs(ny);
-        const rim = curve * 0.92;
-        if (ay > rim) continue;
-        const dist = Math.hypot(nx * 1.45, ny * 1.05);
-        eyePts.push({
-          nx, ny, dist,
-          tok: TOKENS[(Math.abs(gx * 7 + gy * 13)) % TOKENS.length],
-          edge: rim - ay < 0.18,
-          iris: dist < 0.44 && dist > 0.16,
-          pupil: dist <= 0.16,
-          ph: r() * TAU,
-        });
+  `,
+  fragmentShader: `
+    uniform sampler2D uMap;
+    uniform float uAlpha, uChroma, uRipple, uTime;
+    varying vec2 vUv;
+    void main() {
+      vec2 uv = vUv;
+      if (uRipple > 0.01) {
+        uv.x += sin(uv.y * 34.0 - uTime * 5.0) * 0.008 * uRipple;
       }
+      vec4 base = texture2D(uMap, uv);
+      float r = texture2D(uMap, uv + vec2(uChroma, 0.0)).r;
+      float b = texture2D(uMap, uv - vec2(uChroma, 0.0)).b;
+      vec3 col = mix(base.rgb, vec3(r, base.g, b), step(0.001, uChroma));
+      float a = max(base.a, max(texture2D(uMap, uv + vec2(uChroma, 0.0)).a, texture2D(uMap, uv - vec2(uChroma, 0.0)).a) * 0.7);
+      if (a < 0.02) discard;
+      gl_FragColor = vec4(col * 0.96, a * uAlpha);
     }
+  `,
+});
+const lyricPlane = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.5, 28, 1), txtMat);
+scene.add(lyricPlane);
 
-    // ASCII Heart point cloud (implicit heart curve, crisp non-overlapping grid)
-    heartPts = [];
-    for (let gy = -12; gy <= 12; gy++) {
-      for (let gx = -16; gx <= 16; gx++) {
-        const x = (gx / 13) * 1.25;
-        const y = -(gy / 11) * 1.25 + 0.12;
-        const eq = Math.pow(x * x + y * y - 1, 3) - x * x * y * y * y;
-        if (eq > 0.0) continue;
-        const d = Math.hypot(x, y);
-        heartPts.push({
-          x: gx / 15,
-          y: gy / 12,
-          d,
-          tok: TOKENS[(Math.abs(gx * 5 + gy * 11)) % TOKENS.length],
-          edge: eq > -0.28,
-          crack: Math.abs(x - Math.sin(y * 7) * 0.07) < 0.055 && y > -0.6 && y < 0.55,
-          ph: r() * TAU,
-        });
-      }
-    }
+const mirrorMat = txtMat.clone();
+mirrorMat.uniforms = {
+  uMap: { value: txtTex },
+  uAlpha: { value: 0 },
+  uChroma: { value: 0.004 },
+  uBend: { value: 0 },
+  uRipple: { value: 1 },
+  uTime: { value: 0 },
+};
+const mirrorPlane = new THREE.Mesh(new THREE.PlaneGeometry(14, 3.5, 16, 1), mirrorMat);
+mirrorPlane.scale.y = -0.7;
+scene.add(mirrorPlane);
 
-    // Fixed particle pool
-    particles = Array.from({ length: 160 }, () => ({
-      x: 0, y: 0, vx: 0, vy: 0, life: 0, max: 1, s: 2, c: '#fde047',
-    }));
+let lastLyricKey = '';
+function paintLyricTexture(line, accentHex) {
+  const key = `${line.t}:${line.text}`;
+  if (key === lastLyricKey) return;
+  lastLyricKey = key;
+  tctx.clearRect(0, 0, 2048, 512);
+  tctx.textAlign = 'center';
+  tctx.textBaseline = 'middle';
+
+  const isCode = line.mode === 'ecg';
+  const mainY = line.sub ? 205 : 256;
+  let sz = line.mode === 'hero' || line.mode === 'gravity' ? 128 : 96;
+  const fam = isCode ? '"JetBrains Mono", monospace' : '"Be Vietnam Pro", sans-serif';
+  tctx.font = `900 ${sz}px ${fam}`;
+  while (tctx.measureText(line.text).width > 1860 && sz > 46) {
+    sz -= 4;
+    tctx.font = `900 ${sz}px ${fam}`;
   }
 
-  function burst(cx, cy, count, palette) {
-    let spawned = 0;
-    for (const p of particles) {
-      if (p.life > 0) continue;
-      const a = Math.random() * TAU;
-      const sp = 90 + Math.random() * 340;
-      p.x = cx + (Math.random() - 0.5) * 160;
-      p.y = cy + (Math.random() - 0.5) * 32;
-      p.vx = Math.cos(a) * sp;
-      p.vy = Math.sin(a) * sp - 40;
-      p.life = 0.7 + Math.random() * 1.1;
-      p.max = p.life;
-      p.s = 1.6 + Math.random() * 3.2;
-      p.c = palette[spawned % palette.length];
-      if (++spawned >= count) break;
-    }
-  }
+  // Subtle dark depth rim for legibility against bright particles
+  tctx.lineWidth = 10;
+  tctx.strokeStyle = 'rgba(4, 8, 20, 0.55)';
+  tctx.strokeText(line.text, 1024, mainY);
 
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = window.innerWidth;
-    H = window.innerHeight;
-    canvas.width = Math.floor(W * dpr);
-    canvas.height = Math.floor(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    buildScene();
-  }
+  tctx.fillStyle = isCode ? accentHex : '#ffffff';
+  tctx.fillText(line.text, 1024, mainY);
 
-  // --- Shared visual helpers ---
-  function drawSky(t, mode) {
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    if (mode === 'sunrise') {
-      g.addColorStop(0, '#2c1654');
-      g.addColorStop(0.45, '#be4b82');
-      g.addColorStop(0.7, '#fdba74');
-      g.addColorStop(1, '#1a1026');
-    } else if (mode === 'rainbow') {
-      const p = clamp((t - 140) / 26);
-      g.addColorStop(0, p > 0.5 ? '#1b2754' : '#09142b');
-      g.addColorStop(0.5, '#2b3161');
-      g.addColorStop(0.72, '#ea8956');
-      g.addColorStop(1, '#0b1021');
-    } else if (mode === 'heart' || mode === 'shatter') {
-      g.addColorStop(0, '#120520');
-      g.addColorStop(0.58, '#320b4f');
-      g.addColorStop(1, '#090310');
-    } else if (mode === 'ecg') {
-      g.addColorStop(0, '#050b12');
-      g.addColorStop(1, '#07111a');
-    } else if (mode === 'echo') {
-      g.addColorStop(0, '#05070e');
-      g.addColorStop(0.55, '#0b1328');
-      g.addColorStop(1, '#04060c');
+  if (line.sub) {
+    tctx.font = '500 54px "Be Vietnam Pro", sans-serif';
+    tctx.fillStyle = accentHex;
+    tctx.strokeText(line.sub, 1024, 338);
+    tctx.fillText(line.sub, 1024, 338);
+  }
+  txtTex.needsUpdate = true;
+}
+
+// --- Web Audio API Beat & Spectrum ---
+let audioCtx = null, analyser = null, freqData = null, useSynthBeat = false;
+let bass = 0, started = false, lastCodeKey = '';
+let curMorphIdx = 0, targetMorphIdx = 0, morphProg = 1;
+let lastShotId = '';
+
+function initAudio() {
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {}); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { useSynthBeat = true; return; }
+  try {
+    audioCtx = new AC();
+    const src = audioCtx.createMediaElementSource(audio);
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.78;
+    src.connect(analyser);
+    analyser.connect(audioCtx.destination);
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+  } catch {
+    useSynthBeat = true;
+  }
+}
+
+function sampleAudio(t) {
+  if (!useSynthBeat && analyser && freqData && !audio.paused) {
+    analyser.getByteFrequencyData(freqData);
+    let b = 0;
+    for (let i = 0; i < 10; i++) b += freqData[i];
+    const raw = b / (10 * 255);
+    if (raw > 0.01) { bass = lerp(bass, raw, 0.35); return; }
+  }
+  const phase = (t * 2.25) % 1;
+  bass = Math.pow(1 - phase, 4) * (audio.paused ? 0.16 : 0.65);
+}
+
+function setMorphTarget(idx) {
+  if (idx === targetMorphIdx) return;
+  // Snapshot current interpolated state into position & aColA
+  const posA = pGeo.attributes.position.array;
+  const posB = pGeo.attributes.aTarget.array;
+  const colA = pGeo.attributes.aColA.array;
+  const colB = pGeo.attributes.aColB.array;
+  for (let i = 0; i < posA.length; i++) {
+    posA[i] = lerp(posA[i], posB[i], morphProg);
+    colA[i] = lerp(colA[i], colB[i], morphProg);
+  }
+  posB.set(shapesPos[idx]);
+  colB.set(shapesCol[idx]);
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.aTarget.needsUpdate = true;
+  pGeo.attributes.aColA.needsUpdate = true;
+  pGeo.attributes.aColB.needsUpdate = true;
+  curMorphIdx = targetMorphIdx;
+  targetMorphIdx = idx;
+  morphProg = 0;
+}
+
+function updateCodeCard(t) {
+  const blk = D.codeBlocks.find((b) => t >= b.start && t <= b.end);
+  if (!blk) {
+    codeCard.classList.remove('visible', 'glitch', 'right');
+    lastCodeKey = '';
+    return;
+  }
+  codeCard.classList.add('visible');
+  codeCard.classList.toggle('right', blk.side === 'right');
+  const isGlitch = t >= blk.glitchAt;
+  codeCard.classList.toggle('glitch', isGlitch);
+  if (isGlitch) codeAlert.textContent = blk.alertText;
+  const progress = clamp((t - blk.start) / 6.5);
+  const nLines = Math.max(1, Math.ceil(progress * blk.lines.length));
+  const key = `${blk.start}:${nLines}`;
+  if (key === lastCodeKey) return;
+  lastCodeKey = key;
+  codeBody.innerHTML = blk.lines
+    .slice(0, nLines)
+    .map((ln, idx) => `<span class="tok-ln">${idx + 1}</span>${ln}${idx === nLines - 1 ? '<span class="tok-cur"></span>' : ''}`)
+    .join('\n');
+}
+
+// --- 2D Overlay: Thin Bottom Spectrum + Eyelid Blink ---
+function resizeOverlay() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  overlay.width = Math.floor(window.innerWidth * dpr);
+  overlay.height = Math.floor(window.innerHeight * dpr);
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawOverlay(t) {
+  const W = window.innerWidth, H = window.innerHeight;
+  octx.clearRect(0, 0, W, H);
+  if (!started) return;
+
+  // 72-bar thin spectrum above HUD
+  const gap = Math.min(13, (W - 60) / BARS);
+  const barW = Math.min(7, gap * 0.58);
+  const x0 = (W - BARS * gap) / 2;
+  const baseY = H - 62;
+  for (let i = 0; i < BARS; i++) {
+    let v;
+    if (!useSynthBeat && freqData && !audio.paused) {
+      v = freqData[Math.floor((i / BARS) * (freqData.length * 0.62))] / 255;
     } else {
-      g.addColorStop(0, '#060c1b');
-      g.addColorStop(0.58, '#102242');
-      g.addColorStop(0.72, '#162d50');
-      g.addColorStop(1, '#050912');
+      v = 0.14 + 0.34 * Math.abs(Math.sin(t * 4.5 + i * 0.28)) * (0.5 + bass);
     }
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
+    const h = Math.max(2, v * 44);
+    octx.fillStyle = i % 3 === 0 ? `rgba(253,224,71,${0.32 + v * 0.65})` : `rgba(186,230,253,${0.25 + v * 0.55})`;
+    octx.fillRect(x0 + i * gap, baseY - h, barW, h);
   }
 
-  function drawCity(t, warmGlow = 0) {
-    const horizon = H * 0.67;
+  // Eyelid blink bookends (0–1.3s open, 199.3–202s close)
+  let close = 0;
+  if (t < 1.3) close = 1 - easeOut(t / 1.3);
+  else if (t > 199.3) close = easeOut((t - 199.3) / 2.6);
+  if (close <= 0.005) return;
+  const gapY = (1 - close) * H * 0.56;
+  octx.fillStyle = '#02040a';
+  octx.beginPath();
+  octx.moveTo(0, 0); octx.lineTo(W, 0); octx.lineTo(W, H * 0.5 - gapY * 0.55);
+  octx.quadraticCurveTo(W * 0.5, H * 0.5 - gapY * 1.35, 0, H * 0.5 - gapY * 0.55);
+  octx.closePath(); octx.fill();
+  octx.beginPath();
+  octx.moveTo(0, H); octx.lineTo(W, H); octx.lineTo(W, H * 0.5 + gapY * 0.55);
+  octx.quadraticCurveTo(W * 0.5, H * 0.5 + gapY * 1.35, 0, H * 0.5 + gapY * 0.55);
+  octx.closePath(); octx.fill();
+}
 
-    // Subtle atmospheric horizon glow (full viewport rect avoids hard clip edge)
-    const hg = ctx.createRadialGradient(W * 0.5, horizon, 10, W * 0.5, horizon, W * 0.62);
-    hg.addColorStop(0, warmGlow > 0.2 ? `rgba(253,186,116,${0.25 + warmGlow * 0.35})` : 'rgba(56,189,248,0.12)');
-    hg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = hg;
-    ctx.fillRect(0, 0, W, H);
+// --- Main Render Loop ---
+const tmpBg = new THREE.Color();
+const tmpFog = new THREE.Color();
+const camTarget = new THREE.Vector3();
+let prevNow = 0;
 
-    // Buildings & pagoda silhouette
-    for (const b of buildings) {
-      const top = horizon - b.h;
-      ctx.fillStyle = b.layer === 0 ? '#0b152c' : '#050b18';
-      ctx.fillRect(b.x, top, b.w, b.h + 2);
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = clamp((now - (prevNow || now)) / 1000, 0.001, 0.05);
+  prevNow = now;
 
-      if (b.pagoda) {
-        // Curved Chengdu-inspired pagoda tiers
-        for (let k = 0; k < 4; k++) {
-          const ty = top + k * 28;
-          const tw = b.w + 26 - k * 4;
-          ctx.beginPath();
-          ctx.moveTo(b.x + b.w / 2 - tw / 2, ty + 8);
-          ctx.quadraticCurveTo(b.x + b.w / 2, ty - 14, b.x + b.w / 2 + tw / 2, ty + 8);
-          ctx.lineTo(b.x + b.w / 2 + tw / 2 - 6, ty + 14);
-          ctx.lineTo(b.x + b.w / 2 - tw / 2 + 6, ty + 14);
-          ctx.closePath();
-          ctx.fillStyle = '#070e1d';
-          ctx.fill();
-          ctx.fillStyle = 'rgba(251,191,36,0.55)';
-          ctx.fillRect(b.x + b.w / 2 - 14, ty + 14, 28, 3);
-        }
-      }
+  const t = started ? (audio.currentTime || 0) : ((now * 0.0005) % 12);
+  sampleAudio(t);
 
-      for (const w of b.wins) {
-        const flick = 0.45 + 0.55 * Math.sin(t * 1.4 + w.tw);
-        if (flick < 0.35) continue;
-        ctx.fillStyle = w.warm
-          ? `rgba(253,210,120,${(b.layer ? 0.55 : 0.28) * flick})`
-          : `rgba(125,211,252,${(b.layer ? 0.42 : 0.22) * flick})`;
-        ctx.fillRect(b.x + w.ox, top + w.oy, w.w, w.h);
-      }
-    }
+  const shot = D.shots.find((s) => t >= s.s && t < s.e) || D.shots[D.shots.length - 1];
+  const sDur = Math.max(0.5, shot.e - shot.s);
+  const sp = clamp((t - shot.s) / sDur);
 
-    // Water reflection band
-    const wg = ctx.createLinearGradient(0, horizon, 0, H);
-    wg.addColorStop(0, warmGlow > 0.2 ? 'rgba(251,146,60,0.2)' : 'rgba(15,35,68,0.65)');
-    wg.addColorStop(1, 'rgba(3,6,14,0.96)');
-    ctx.fillStyle = wg;
-    ctx.fillRect(0, horizon, W, H - horizon);
-
-    // Shimmering vertical light streaks in water
-    ctx.globalAlpha = 0.26;
-    for (let i = 0; i < buildings.length; i += 2) {
-      const b = buildings[i];
-      const ry = horizon + 6;
-      const rh = Math.min(b.h * 0.55, H - horizon - 20);
-      const shim = Math.sin(t * 2.2 + i) * 3;
-      ctx.fillStyle = warmGlow > 0.2 ? '#fbbf24' : '#60a5fa';
-      ctx.fillRect(b.x + b.w * 0.35 + shim, ry, 2, rh * 0.35);
-      ctx.fillStyle = '#fde68a';
-      ctx.fillRect(b.x + b.w * 0.65 - shim, ry + 8, 1.5, rh * 0.22);
-    }
-    ctx.globalAlpha = 1;
+  // Hard cut detection
+  if (shot.id !== lastShotId) {
+    lastShotId = shot.id;
+    camera.fov = shot.fov;
+    camera.updateProjectionMatrix();
+    setMorphTarget(shot.morph);
   }
 
-  function drawRain(dt, intensity = 1) {
-    ctx.strokeStyle = 'rgba(186,230,253,0.42)';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    for (const r of rain) {
-      r.x -= r.spd * 0.16 * dt;
-      r.y += r.spd * dt;
-      if (r.y > H + 30 || r.x < -30) {
-        r.x = Math.random() * (W + 160);
-        r.y = -20 - Math.random() * 80;
-      }
-      ctx.moveTo(r.x, r.y);
-      ctx.lineTo(r.x - r.len * 0.16 * intensity, r.y + r.len * intensity);
-    }
-    ctx.stroke();
+  // Smooth morph on GPU
+  morphProg = Math.min(1, morphProg + dt * 1.35);
+  pMat.uniforms.uMorph.value = easeOut(morphProg);
+  pMat.uniforms.uTime.value = t;
+  pMat.uniforms.uBass.value = bass;
+  // Desaturate city bokeh to lone ice-blue during "một màu cô đơn" (11.4–15.1s)
+  pMat.uniforms.uDesat.value = (t >= 11.4 && t < 15.1) ? easeOut((t - 11.4) / 0.8) : 0;
+  // Dissolve rainbow into rising golden fireflies at "giấc mơ của em giờ đã khác rồi" (161.6–166s)
+  pMat.uniforms.uDissolve.value = (t >= 161.6 && t < 166.0) ? easeOut((t - 161.6) / 3.8) : 0;
+
+  // Background, fog, bloom mood (calibrated HDR threshold avoids white washout)
+  tmpBg.set(shot.bg); tmpFog.set(shot.fog);
+  scene.background.lerp(tmpBg, 0.08);
+  scene.fog.color.lerp(tmpFog, 0.08);
+  bloomPass.strength = lerp(bloomPass.strength, shot.bloom * 0.34 + bass * 0.14, 0.12);
+  particleCloud.visible = !shot.ecg;
+
+  // Authored 3D camera path + 808 bass shake
+  const sh = shot.shake * bass;
+  camera.position.set(
+    lerp(shot.camA[0], shot.camB[0], sp) + (Math.sin(t * 47) * sh),
+    lerp(shot.camA[1], shot.camB[1], sp) + (Math.cos(t * 53) * sh * 0.7),
+    lerp(shot.camA[2], shot.camB[2], sp)
+  );
+  camTarget.set(shot.look[0], shot.look[1], shot.look[2]);
+  camera.lookAt(camTarget);
+
+  // Toggle & animate 3D scene props per shot
+  cityGroup.visible = !!shot.city;
+  floor.visible = !!(shot.city || shot.cage || shot.umbrella);
+  const warmSunset = shot.id === 'street' ? clamp(1 - sp * 1.15) : (shot.sun || 0);
+  bMat.uniforms.uTime.value = t;
+  bMat.uniforms.uWarm.value = warmSunset;
+  floorMat.uniforms.uTime.value = t;
+  floorMat.uniforms.uWarm.value = warmSunset;
+  floorMat.uniforms.uBass.value = bass;
+
+  sunGroup.visible = !!shot.sun;
+  if (sunGroup.visible) {
+    sunGroup.position.y = shot.id === 'street' ? lerp(9.5, -5.5, sp) : lerp(-2.5, 8.5, sp);
+    sunMesh.material.color.set(shot.id === 'street' ? '#fb923c' : '#fde047');
   }
 
-  function drawDrops(dt) {
-    for (const d of drops) {
-      d.y += d.vy * dt * 0.25;
-      if (d.y > H + 20) d.y = -10;
-      const g = ctx.createRadialGradient(d.x - d.r * 0.3, d.y - d.r * 0.3, 0.5, d.x, d.y, d.r);
-      g.addColorStop(0, `rgba(224,242,254,${d.a})`);
-      g.addColorStop(0.7, `rgba(56,189,248,${d.a * 0.25})`);
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(d.x, d.y, d.r, 0, TAU);
-      ctx.fill();
-    }
+  rainMesh.visible = !!shot.rain;
+  rainMat.uniforms.uTime.value = t;
+  rainMat.uniforms.uOpacity.value = (shot.rain || 0) * 0.45;
+
+  cageGroup.visible = !!shot.cage;
+  if (cageGroup.visible) {
+    cageWire.rotation.set(t * 0.35, t * 0.55, 0);
+    cageBand1.rotation.z = t * 0.7;
+    cageBand2.rotation.y = -t * 0.6;
+    const cs = 1 + bass * 0.32;
+    cageCore.scale.set(cs, cs, cs);
   }
 
-  function drawSilhouettePair(cx, footY, scale, umbrella = false, warm = false) {
-    ctx.save();
-    ctx.translate(cx, footY);
-    ctx.scale(scale, scale);
-
-    if (umbrella) {
-      // Glowing amber cone of light
-      const cone = ctx.createRadialGradient(0, -108, 8, 0, -52, 130);
-      cone.addColorStop(0, 'rgba(253,224,71,0.45)');
-      cone.addColorStop(0.55, 'rgba(245,158,11,0.16)');
-      cone.addColorStop(1, 'rgba(245,158,11,0)');
-      ctx.fillStyle = cone;
-      ctx.beginPath();
-      ctx.moveTo(-12, -108);
-      ctx.lineTo(-108, 12);
-      ctx.lineTo(108, 12);
-      ctx.lineTo(12, -108);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    const drawPerson = (px, h) => {
-      ctx.fillStyle = '#070b14';
-      ctx.strokeStyle = warm ? 'rgba(255,244,214,0.8)' : 'rgba(226,232,240,0.68)';
-      ctx.lineWidth = 1.6;
-      // Body coat
-      ctx.beginPath();
-      ctx.moveTo(px - 10, -h * 0.7);
-      ctx.lineTo(px + 10, -h * 0.7);
-      ctx.lineTo(px + 14, 0);
-      ctx.lineTo(px - 14, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Head
-      ctx.beginPath();
-      ctx.arc(px, -h * 0.86, 10.5, 0, TAU);
-      ctx.fill();
-      ctx.stroke();
-    };
-
-    if (umbrella) {
-      drawPerson(-6, 74);
-      // Umbrella handle
-      ctx.strokeStyle = '#fde68a';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(6, -54);
-      ctx.lineTo(4, -124);
-      ctx.stroke();
-      // Glowing golden canopy
-      const ug = ctx.createLinearGradient(0, -138, 0, -96);
-      ug.addColorStop(0, '#fef08a');
-      ug.addColorStop(1, '#f59e0b');
-      ctx.fillStyle = ug;
-      ctx.beginPath();
-      ctx.arc(2, -96, 56, Math.PI, 0, false);
-      ctx.quadraticCurveTo(2, -106, -54, -96);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      drawPerson(-17, 76);
-      drawPerson(17, 68);
-    }
-    ctx.restore();
+  umbrellaGroup.visible = !!shot.umbrella;
+  if (umbrellaGroup.visible) {
+    umbrellaGroup.rotation.y = t * 0.45;
+    umbrellaGroup.position.y = -0.4 + Math.sin(t * 1.6) * 0.25;
   }
 
-  function drawAsciiEye(t) {
-    const cx = W * 0.5, cy = H * 0.48;
-    const rx = Math.min(W * 0.36, 360);
-    const ry = rx * 0.48;
-    const pulse = 1 + bass * 0.08;
-
-    // Warm sunset iris glow
-    const ig = ctx.createRadialGradient(cx, cy, 4, cx, cy, ry * 0.75);
-    ig.addColorStop(0, '#fff7ed');
-    ig.addColorStop(0.35, '#fb923c');
-    ig.addColorStop(0.7, 'rgba(236,72,153,0.45)');
-    ig.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = ig;
-    ctx.beginPath();
-    ctx.arc(cx, cy, ry * 0.78 * pulse, 0, TAU);
-    ctx.fill();
-
-    ctx.font = `600 ${Math.max(9, Math.round(W / 120))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    for (const pt of eyePts) {
-      const px = cx + pt.nx * rx * pulse;
-      const py = cy + pt.ny * ry * pulse;
-      const wave = 0.65 + 0.35 * Math.sin(t * 3 + pt.ph);
-      if (pt.pupil) {
-        ctx.fillStyle = `rgba(12,6,20,${0.9})`;
-      } else if (pt.iris) {
-        ctx.fillStyle = `rgba(253,224,71,${0.55 + wave * 0.4})`;
-      } else if (pt.edge) {
-        ctx.fillStyle = `rgba(56,189,248,${0.48 + wave * 0.4})`;
-      } else {
-        ctx.fillStyle = pt.nx < 0
-          ? `rgba(244,114,182,${0.3 + wave * 0.45})`
-          : `rgba(96,165,250,${0.3 + wave * 0.45})`;
-      }
-      ctx.fillText(pt.tok, px, py);
-    }
-  }
-
-  function drawAsciiHeart(t, cracked = true) {
-    const cx = W * 0.5, cy = H * 0.36;
-    const sc = Math.min(W, H) * 0.23 * (1 + bass * 0.12);
-
-    const hg = ctx.createRadialGradient(cx, cy, 8, cx, cy, sc * 1.4);
-    hg.addColorStop(0, 'rgba(236,72,153,0.44)');
-    hg.addColorStop(0.6, 'rgba(126,34,206,0.16)');
-    hg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = hg;
-    ctx.beginPath();
-    ctx.arc(cx, cy, sc * 1.4, 0, TAU);
-    ctx.fill();
-
-    ctx.font = `700 ${Math.max(11, Math.round(sc / 14))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    for (const pt of heartPts) {
-      const split = cracked && pt.crack ? Math.sin(t * 9 + pt.ph) * 5 : 0;
-      const px = cx + pt.x * sc + split;
-      const py = cy + pt.y * sc;
-      const wave = 0.58 + 0.42 * Math.sin(t * 4 + pt.ph);
-      if (cracked && pt.crack) {
-        ctx.fillStyle = `rgba(255,255,255,${0.85 * wave})`;
-      } else if (pt.edge) {
-        ctx.fillStyle = `rgba(244,114,182,${0.65 + wave * 0.35})`;
-      } else {
-        ctx.fillStyle = pt.d < 0.45
-          ? `rgba(253,186,116,${0.48 + wave * 0.4})`
-          : `rgba(219,39,119,${0.32 + wave * 0.45})`;
-      }
-      ctx.fillText(pt.tok, px, py);
-    }
-  }
-
-  function drawECG(t) {
-    // Blueprint grid
-    ctx.strokeStyle = 'rgba(34,197,94,0.08)';
-    ctx.lineWidth = 1;
-    const step = 36;
-    ctx.beginPath();
-    for (let x = 0; x < W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
-    for (let y = 0; y < H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
-    ctx.stroke();
-
-    const crashed = t >= 87.0;
-    const color = crashed ? '#ef4444' : '#22c55e';
-    const cy = H * 0.47;
-
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    for (let x = 0; x < W; x += 4) {
-      const p = ((x / W) * 4 - t * 1.4) % 1;
-      const k = p < 0 ? p + 1 : p;
-      let amp = 0;
-      if (!crashed) {
-        if (k > 0.42 && k < 0.46) amp = -28;
-        else if (k >= 0.46 && k < 0.5) amp = 96;
-        else if (k >= 0.5 && k < 0.54) amp = -132;
-        else if (k >= 0.54 && k < 0.58) amp = 32;
-      } else {
-        amp = Math.sin(x * 0.12 + t * 18) * 1.6;
-      }
-      const y = cy + amp * (0.85 + bass * 0.25);
-      if (x === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    // BPM readout
-    ctx.fillStyle = color;
-    ctx.font = `700 ${Math.round(Math.min(W * 0.08, 64))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'right';
-    ctx.fillText(crashed ? '00' : '72', W - 40, H * 0.24);
-    ctx.font = '600 13px "JetBrains Mono", monospace';
-    ctx.fillStyle = 'rgba(226,232,240,0.72)';
-    ctx.fillText('BPM', W - 40, H * 0.24 + 24);
-    ctx.restore();
-  }
-
-  function drawRainbowArcs(t) {
-    const cx = W * 0.5, cy = H * 0.63;
-    const baseR = Math.min(W * 0.44, H * 0.52);
-    const words = '  giấc mơ  ·  thành đô  ·  ký ức  ·  ';
-    const colors = ['#fde047', '#fb923c', '#f472b6'];
-
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    colors.forEach((col, row) => {
-      const r = baseR - row * 28;
-      ctx.font = `700 ${16 - row}px "JetBrains Mono", monospace`;
-      ctx.fillStyle = col;
-      ctx.globalAlpha = 0.72 + 0.24 * Math.sin(t * 2 + row);
-      const count = 42;
-      for (let i = 0; i < count; i++) {
-        const u = i / (count - 1);
-        const ang = Math.PI + u * Math.PI;
-        const ch = words[(i + Math.floor(t * 4) + row * 5) % words.length];
-        ctx.save();
-        ctx.translate(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
-        ctx.rotate(ang + Math.PI / 2);
-        ctx.fillText(ch, 0, 0);
-        ctx.restore();
-      }
+  ringsGroup.visible = !!shot.rings;
+  if (ringsGroup.visible) {
+    sonicRings.forEach((m, i) => {
+      m.position.z = ((t * 14 + i * 5.2) % 52) - 40;
+      const sc = 1 + bass * 0.22;
+      m.scale.set(sc, sc, 1);
     });
-    ctx.restore();
   }
 
-  function drawEchoRings(t) {
-    const cx = W * 0.5, cy = H * 0.48;
-    const maxR = Math.hypot(W, H) * 0.58;
-    ctx.save();
-    for (let i = 0; i < 6; i++) {
-      const p = ((t * 0.35 + i / 6) % 1);
-      const rad = 40 + p * maxR;
-      ctx.strokeStyle = i % 2 === 0
-        ? `rgba(56,189,248,${(1 - p) * (0.28 + bass * 0.32)})`
-        : `rgba(244,63,94,${(1 - p) * (0.24 + bass * 0.28)})`;
-      ctx.lineWidth = 1.6 + bass * 1.8;
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, TAU);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawParticles(dt) {
-    for (const p of particles) {
-      if (p.life <= 0) continue;
-      p.life -= dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.vy += 120 * dt;
-      const a = clamp(p.life / p.max);
-      ctx.globalAlpha = a;
-      ctx.fillStyle = p.c;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.s * (0.4 + a * 0.6), 0, TAU);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawSpectrum() {
-    const barW = Math.min(8, (W - 60) / BARS * 0.62);
-    const gap = Math.min(13, (W - 60) / BARS);
-    const totalW = BARS * gap;
-    const x0 = (W - totalW) / 2;
-    const baseY = H - 64;
-
-    for (let i = 0; i < BARS; i++) {
-      let v;
-      if (!useSynthBeat && freqData && !audio.paused) {
-        const idx = Math.floor((i / BARS) * (freqData.length * 0.62));
-        v = freqData[idx] / 255;
+  ecgGroup.visible = !!shot.ecg;
+  if (ecgGroup.visible) {
+    const crashed = t >= 87.0;
+    ecgMat.color.set(crashed ? '#ef4444' : '#22c55e');
+    bpmPlane.position.x = 3.0 * clamp(camera.aspect / 1.35, 0.68, 1.35);
+    drawBpm(crashed);
+    for (let i = 0; i < ECG_PTS; i++) {
+      const u = i / (ECG_PTS - 1);
+      const x = (u - 0.5) * 20;
+      const k = ((u * 3.5 - t * 1.35) % 1 + 1) % 1;
+      let y = 0;
+      if (!crashed) {
+        if (k > 0.42 && k < 0.46) y = -0.6;
+        else if (k >= 0.46 && k < 0.5) y = 2.6;
+        else if (k >= 0.5 && k < 0.54) y = -3.2;
+        else if (k >= 0.54 && k < 0.58) y = 0.8;
       } else {
-        v = 0.14 + 0.32 * Math.abs(Math.sin(performance.now() * 0.004 + i * 0.28)) * (0.5 + bass);
+        y = Math.sin(i * 0.6 + t * 24) * 0.04;
       }
-      const h = Math.max(2, v * 46);
-      ctx.fillStyle = i % 3 === 0
-        ? `rgba(253,224,71,${0.32 + v * 0.65})`
-        : `rgba(186,230,253,${0.25 + v * 0.55})`;
-      ctx.fillRect(x0 + i * gap, baseY - h, barW, h);
+      ecgPos[i * 3] = x;
+      ecgPos[i * 3 + 1] = y * (0.85 + bass * 0.25);
+      ecgPos[i * 3 + 2] = 0;
     }
+    ecgGeo.attributes.position.needsUpdate = true;
   }
 
-  function drawLyric(t, mode) {
-    if (mode === 'sunrise') {
-      // Finale title
-      const p = easeOut((t - 197.0) / 1.4);
-      ctx.save();
-      ctx.globalAlpha = p;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const sz = Math.round(clamp(W * 0.095, 40, 108));
-      ctx.font = `900 ${sz}px "Be Vietnam Pro", sans-serif`;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText('THÀNH ĐÔ', W * 0.5, H * 0.42);
-      ctx.font = '600 14px "JetBrains Mono", monospace';
-      ctx.fillStyle = 'rgba(255,247,237,0.82)';
-      ctx.fillText('GUrbane  ·  Ký ức vấn vương về em vơi đầy', W * 0.5, H * 0.42 + sz * 0.65);
-      ctx.restore();
-      return;
-    }
+  // Rotate particle cloud gracefully on Heart / Eye / Shatter shots
+  if (shot.morph === 2 || shot.morph === 5) {
+    particleCloud.rotation.y = Math.sin(t * 0.6) * 0.45;
+    particleCloud.position.y = 0.55;
+  } else if (shot.morph === 3) {
+    particleCloud.rotation.y = t * 0.14;
+    particleCloud.position.y = 0;
+  } else {
+    particleCloud.rotation.y = 0;
+    particleCloud.position.y = 0;
+  }
 
-    const line = D.lyrics.find((l) => t >= l.t && t < l.e);
-    if (!line) return;
+  // --- Diegetic 3D Kinetic Typography positioning ---
+  const line = started ? D.lyrics.find((l) => t >= l.t && t < l.e) : null;
+  if (line) {
+    const accent = line.mode === 'ecg' ? (t >= 87 ? '#f87171' : '#4ade80')
+      : line.mode === 'sky' ? '#fde68a'
+      : line.mode === 'gravity' ? '#f472b6'
+      : '#7dd3fc';
+    paintLyricTexture(line, accent);
 
-    const dur = Math.max(0.4, line.e - line.t);
-    const local = t - line.t;
-    const enter = easeOut(local / 0.36);
-    const exit = clamp((line.e - t) / 0.28);
+    const enter = easeOut((t - line.t) / 0.35);
+    const exit = clamp((line.e - t) / 0.25);
     const alpha = Math.min(enter, exit);
-    const slideY = (1 - enter) * 20;
+    txtMat.uniforms.uAlpha.value = alpha;
+    txtMat.uniforms.uTime.value = t;
+    txtMat.uniforms.uChroma.value = (line.mode === 'hero' || line.mode === 'ecg') && shot.id !== 'sunrise' ? bass * 0.01 : 0;
+    txtMat.uniforms.uBend.value = (line.mode === 'orbit' || line.mode === 'ribbon') ? 0.85 : 0;
 
-    const cy = mode === 'intro' ? H * 0.72
-      : mode === 'umbrella' ? H * 0.24
-      : mode === 'heart' ? H * 0.74
-      : mode === 'ecg' ? H * 0.68
-      : H * 0.52;
-    const isHero = line.style === 'hero';
-    const maxW = W * 0.86;
-    let sz = isHero ? clamp(W * 0.052, 26, 56) : clamp(W * 0.038, 20, 40);
+    lyricPlane.visible = true;
+    lyricPlane.rotation.set(0, 0, 0);
+    const aspectScale = clamp(camera.aspect / 1.55, 0.56, 1.0);
+    const s = (0.82 + enter * 0.18) * aspectScale * (line.mode === 'hero' ? (1 + bass * 0.04) : 1);
+    lyricPlane.scale.set(s, s, 1);
 
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `${isHero ? 900 : 700} ${Math.round(sz)}px "Be Vietnam Pro", sans-serif`;
-
-    // Shrink smoothly if text exceeds viewport width
-    while (ctx.measureText(line.text).width > maxW && sz > 17) {
-      sz -= 1.5;
-      ctx.font = `${isHero ? 900 : 700} ${Math.round(sz)}px "Be Vietnam Pro", sans-serif`;
-    }
-
-    const y = cy + slideY;
-    const scale = isHero ? (1 + bass * 0.045) : 1;
-    ctx.translate(W * 0.5, y);
-    ctx.scale(scale, scale);
-
-    // Chromatic ghost on hero beat hits
-    if (isHero && bass > 0.35) {
-      const off = (bass - 0.3) * 10;
-      ctx.globalAlpha = alpha * 0.48;
-      ctx.fillStyle = '#f43f5e';
-      ctx.fillText(line.text, -off, 0);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillText(line.text, off, 0);
-    }
-
-    // Soft readability halo
-    ctx.globalAlpha = alpha * 0.42;
-    ctx.fillStyle = '#040812';
-    ctx.fillText(line.text, 0, 3);
-
-    // Main text
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = mode === 'ecg' && t >= 87 ? '#fecaca' : (isHero ? '#ffffff' : '#f5f1ec');
-    ctx.fillText(line.text, 0, 0);
-
-    // Mirror floor reflection on echo / hero scenes
-    if (isHero && (mode === 'echo' || mode === 'intro' || mode === 'shatter')) {
-      ctx.save();
-      ctx.scale(1, -0.58);
-      ctx.globalAlpha = alpha * 0.16;
-      ctx.fillStyle = '#7dd3fc';
-      ctx.fillText(line.text, 0, -sz * 2.1);
-      ctx.restore();
-    }
-
-    // Sub-lyric line
-    if (line.sub) {
-      const subP = easeOut((local - Math.min(0.45, dur * 0.2)) / 0.35);
-      ctx.globalAlpha = alpha * subP * 0.88;
-      ctx.font = `500 ${Math.round(clamp(sz * 0.56, 15, 26))}px "Be Vietnam Pro", sans-serif`;
-      ctx.fillStyle = mode === 'rainbow' ? '#fde68a' : '#bae6fd';
-      ctx.fillText(line.sub, 0, sz * 1.12);
-    }
-    ctx.restore();
-  }
-
-  function drawBlink(t) {
-    let close = 0;
-    if (t < 1.3) close = 1 - easeOut(t / 1.3);
-    else if (t > 199.3) close = easeOut((t - 199.3) / 2.6);
-    if (close <= 0.005) return;
-
-    const gap = (1 - close) * H * 0.55;
-    ctx.fillStyle = '#03050a';
-    // Upper eyelid
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(W, 0);
-    ctx.lineTo(W, H * 0.5 - gap * 0.55);
-    ctx.quadraticCurveTo(W * 0.5, H * 0.5 - gap * 1.35, 0, H * 0.5 - gap * 0.55);
-    ctx.closePath();
-    ctx.fill();
-    // Lower eyelid
-    ctx.beginPath();
-    ctx.moveTo(0, H);
-    ctx.lineTo(W, H);
-    ctx.lineTo(W, H * 0.5 + gap * 0.55);
-    ctx.quadraticCurveTo(W * 0.5, H * 0.5 + gap * 1.35, 0, H * 0.5 + gap * 0.55);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  function updateCodeCard(t) {
-    const blk = D.codeBlocks.find((b) => t >= b.start && t <= b.end);
-    if (!blk) {
-      codeCard.classList.remove('visible', 'glitch');
-      lastCodeKey = '';
-      return;
-    }
-    codeCard.classList.add('visible');
-    const isGlitch = t >= blk.glitchAt;
-    codeCard.classList.toggle('glitch', isGlitch);
-    if (isGlitch) codeAlert.textContent = blk.alertText;
-
-    const progress = clamp((t - blk.start) / 6.5);
-    const nLines = Math.max(1, Math.ceil(progress * blk.lines.length));
-    const key = `${blk.start}:${nLines}`;
-    if (key === lastCodeKey) return;
-    lastCodeKey = key;
-
-    codeBody.innerHTML = blk.lines
-      .slice(0, nLines)
-      .map((ln, idx) => `<span class="tok-ln">${idx + 1}</span>${ln}${idx === nLines - 1 ? '<span class="tok-cur"></span>' : ''}`)
-      .join('\n');
-  }
-
-  // --- Main loop ---
-  function frame(now) {
-    const dt = clamp((now - (prevTime || now)) / 1000, 0.001, 0.05);
-    prevTime = now;
-
-    const t = started ? (audio.currentTime || 0) : ((now * 0.0005) % 10);
-    const scene = D.scenes.find((s) => t >= s.start && t < s.end) || D.scenes[D.scenes.length - 1];
-    const mode = started ? scene.mode : 'intro';
-
-    sampleAudio(t);
-    drawSky(t, mode);
-
-    if (mode === 'intro' || mode === 'rain') {
-      drawCity(t, 0);
-      drawRain(dt, 1);
-      drawDrops(dt);
-    } else if (mode === 'umbrella') {
-      drawCity(t, 0.08);
-      drawSilhouettePair(W * 0.5, H * 0.69, clamp(H / 560, 0.85, 1.35), true, true);
-      drawRain(dt, 1.15);
-    } else if (mode === 'echo') {
-      drawEchoRings(t);
-      drawRain(dt, 0.5);
-    } else if (mode === 'eye') {
-      drawAsciiEye(t);
-    } else if (mode === 'ecg') {
-      drawECG(t);
-    } else if (mode === 'heart') {
-      drawAsciiHeart(t, t < 185);
-    } else if (mode === 'shatter') {
-      drawEchoRings(t);
-      const bi = Math.floor(t * 2);
-      if (bi !== lastBurstIdx && started && !audio.paused && bass > 0.34) {
-        lastBurstIdx = bi;
-        burst(W * 0.5, H * 0.5, 22, ['#f472b6', '#fde047', '#ffffff', '#38bdf8']);
-      }
-    } else if (mode === 'rainbow') {
-      drawCity(t, 0.6);
-      drawRainbowArcs(t);
-      drawSilhouettePair(W * 0.5, H * 0.7, clamp(H / 620, 0.8, 1.2), false, true);
-    } else if (mode === 'sunrise') {
-      drawCity(t, 1);
-      drawSilhouettePair(W * 0.5, H * 0.7, clamp(H / 580, 0.85, 1.28), false, true);
-    }
-
-    drawParticles(dt);
-
-    if (started) {
-      updateCodeCard(t);
-      drawSpectrum();
-      drawLyric(t, mode);
-      drawBlink(t);
-
-      // HUD progress
-      const dur = audio.duration || D.duration;
-      const pct = clamp(t / dur) * 100;
-      seekFill.style.width = `${pct}%`;
-      seekBar.setAttribute('aria-valuenow', Math.floor(t));
-      timeNow.textContent = fmtTime(t);
-      timeTotal.textContent = fmtTime(dur);
-    }
-
-    animFrame = requestAnimationFrame(frame);
-  }
-
-  // --- Controls ---
-  function syncPlayUI() {
-    const p = audio.paused;
-    document.body.classList.toggle('paused', p);
-    iconPlay.hidden = !p;
-    iconPause.hidden = p;
-  }
-
-  async function startMV(fromStart = false) {
-    initAudio();
-    if (fromStart) {
-      audio.currentTime = 0;
-      ended = false;
-      lastBurstIdx = -1;
-    }
-    started = true;
-    startScreen.classList.add('hidden');
-    endScreen.classList.add('hidden');
-    try {
-      await audio.play();
-    } catch {
-      // Browser blocked autoplay; user can click play
-    }
-    syncPlayUI();
-  }
-
-  function togglePlay() {
-    if (!started) return startMV(false);
-    initAudio();
-    if (audio.paused) {
-      endScreen.classList.add('hidden');
-      audio.play().catch(() => {});
+    if (line.mode === 'stagger') {
+      lyricPlane.position.set(1.8 * aspectScale, 1.4, 4.5);
+      lyricPlane.rotation.y = -0.18;
+    } else if (line.mode === 'portal-l') {
+      lyricPlane.position.set(-1.8 * aspectScale, 2.2, camera.position.z - 12);
+      lyricPlane.rotation.y = 0.22;
+    } else if (line.mode === 'portal-r') {
+      lyricPlane.position.set(1.8 * aspectScale, 2.2, camera.position.z - 12);
+      lyricPlane.rotation.y = -0.22;
+    } else if (line.mode === 'umbrella') {
+      lyricPlane.position.set(0, -0.55, 3.2);
+      lyricPlane.lookAt(camera.position);
+    } else if (line.mode === 'orbit' || line.mode === 'ribbon') {
+      lyricPlane.position.set(0, line.mode === 'ribbon' ? -2.05 : -1.55, 2.8);
+      lyricPlane.rotation.y = Math.sin(t * 0.9) * 0.25;
+    } else if (line.mode === 'mirror') {
+      lyricPlane.position.set(0, 1.4, 2.0);
+    } else if (line.mode === 'ecg') {
+      lyricPlane.position.set(0, -1.6, 1.6);
+      lyricPlane.lookAt(camera.position);
+    } else if (line.mode === 'gravity') {
+      lyricPlane.position.set(0, 0.4 - (1 - enter) * 0.5, 3.2);
+    } else if (line.mode === 'sky') {
+      lyricPlane.position.set(0, 3.6, -2.5);
     } else {
-      audio.pause();
+      // hero monolith facing camera cleanly
+      lyricPlane.position.set(0, shot.id === 'sunrise' ? 4.4 : 1.2, 3.2);
+      lyricPlane.lookAt(camera.position);
     }
-    syncPlayUI();
+
+    // Water-ripple reflection underneath on mirror / hero / intro shots
+    const showMirror = line.mode === 'mirror' || line.mode === 'hero';
+    mirrorPlane.visible = showMirror && shot.id !== 'sunrise';
+    if (mirrorPlane.visible) {
+      mirrorPlane.position.set(lyricPlane.position.x, -2.35, lyricPlane.position.z);
+      mirrorPlane.rotation.copy(lyricPlane.rotation);
+      mirrorMat.uniforms.uAlpha.value = alpha * 0.28;
+      mirrorMat.uniforms.uTime.value = t;
+    }
+  } else {
+    lyricPlane.visible = false;
+    mirrorPlane.visible = false;
   }
 
-  function toggleMute() {
-    audio.muted = !audio.muted;
-    iconVol.hidden = audio.muted;
-    iconMuted.hidden = !audio.muted;
-  }
+  composer.render();
 
-  function toggleFs() {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-    else document.exitFullscreen?.().catch(() => {});
-  }
-
-  seekBar.addEventListener('click', (e) => {
-    const rect = seekBar.getBoundingClientRect();
-    const frac = clamp((e.clientX - rect.left) / rect.width);
+  if (started) {
+    updateCodeCard(t);
     const dur = audio.duration || D.duration;
-    audio.currentTime = frac * dur;
-    if (!started) startMV(false);
-  });
+    seekFill.style.width = `${clamp(t / dur) * 100}%`;
+    seekBar.setAttribute('aria-valuenow', Math.floor(t));
+    timeNow.textContent = fmtTime(t);
+    timeTotal.textContent = fmtTime(dur);
+  }
+  drawOverlay(t);
+}
 
-  btnStart.addEventListener('click', () => startMV(true));
-  btnReplay.addEventListener('click', () => startMV(true));
-  btnPlay.addEventListener('click', togglePlay);
-  btnMute.addEventListener('click', toggleMute);
-  btnFs.addEventListener('click', toggleFs);
+// --- Controls ---
+function syncPlayUI() {
+  const p = audio.paused;
+  document.body.classList.toggle('paused', p);
+  // SVGElement lacks HTMLElement.hidden; toggle the DOM attribute directly
+  iconPlay.toggleAttribute('hidden', !p);
+  iconPause.toggleAttribute('hidden', p);
+}
 
-  audio.addEventListener('play', syncPlayUI);
-  audio.addEventListener('pause', syncPlayUI);
-  audio.addEventListener('ended', () => {
-    ended = true;
-    syncPlayUI();
-    endScreen.classList.remove('hidden');
-  });
-
-  window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-    else if (e.key === 'm' || e.key === 'M') toggleMute();
-    else if (e.key === 'f' || e.key === 'F') toggleFs();
-  });
-
-  window.addEventListener('resize', resize);
-  resize();
+async function startMV(fromStart = false) {
+  initAudio();
+  if (fromStart) { audio.currentTime = 0; lastShotId = ''; }
+  started = true;
+  startScreen.classList.add('hidden');
+  endScreen.classList.add('hidden');
+  try { await audio.play(); } catch {}
   syncPlayUI();
-  animFrame = requestAnimationFrame(frame);
+}
 
-  window.addEventListener('beforeunload', () => cancelAnimationFrame(animFrame));
-})();
+function togglePlay() {
+  if (!started) return startMV(false);
+  initAudio();
+  if (audio.paused) { endScreen.classList.add('hidden'); audio.play().catch(() => {}); }
+  else audio.pause();
+  syncPlayUI();
+}
+
+function toggleMute() {
+  audio.muted = !audio.muted;
+  iconVol.toggleAttribute('hidden', audio.muted);
+  iconMuted.toggleAttribute('hidden', !audio.muted);
+}
+
+function toggleFs() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  else document.exitFullscreen?.().catch(() => {});
+}
+
+seekBar.addEventListener('click', (e) => {
+  const rect = seekBar.getBoundingClientRect();
+  audio.currentTime = clamp((e.clientX - rect.left) / rect.width) * (audio.duration || D.duration);
+  if (!started) startMV(false);
+});
+
+btnStart.addEventListener('click', () => startMV(true));
+btnReplay.addEventListener('click', () => startMV(true));
+btnPlay.addEventListener('click', togglePlay);
+btnMute.addEventListener('click', toggleMute);
+btnFs.addEventListener('click', toggleFs);
+audio.addEventListener('play', syncPlayUI);
+audio.addEventListener('pause', syncPlayUI);
+audio.addEventListener('ended', () => { syncPlayUI(); endScreen.classList.remove('hidden'); });
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'm' || e.key === 'M') toggleMute();
+  else if (e.key === 'f' || e.key === 'F') toggleFs();
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.setSize(window.innerWidth / 2, window.innerHeight / 2);
+  resizeOverlay();
+});
+
+resizeOverlay();
+syncPlayUI();
+requestAnimationFrame(animate);

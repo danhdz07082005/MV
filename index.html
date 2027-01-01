@@ -3,17 +3,26 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#070d1b">
-  <title>Thành Đô — GUrbane | Kinetic Code MV</title>
+  <meta name="theme-color" content="#040814">
+  <title>Thành Đô — GUrbane | 3D Kinetic Code MV</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;500;700;800;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
 </head>
 <body>
-  <canvas id="stage" aria-label="Thành Đô Music Video"></canvas>
+  <canvas id="stage" aria-label="Thành Đô 3D WebGL MV"></canvas>
+  <canvas id="overlay" aria-hidden="true"></canvas>
 
-  <!-- Subtle glass code-editor card overlay (shown during intro & verse 2) -->
+  <!-- Hologram IDE code-poetry card (Shot 01 & Shot 10) -->
   <aside id="code-card" class="code-card" aria-hidden="true">
     <div class="code-dots">
       <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
@@ -43,12 +52,12 @@
     </button>
   </footer>
 
-  <!-- Start overlay (unlocks audio + Web Audio API smoothly) -->
+  <!-- Start overlay -->
   <section id="start-screen" class="start-screen" aria-label="Màn hình bắt đầu">
     <div class="start-card">
-      <p class="start-kicker">// 02:17 · thành đô · v1.0</p>
+      <p class="start-kicker">// 02:17 · thành đô · director's cut 3D</p>
       <h1 class="start-title">THÀNH ĐÔ</h1>
-      <p class="start-sub">GUrbane &middot; Kinetic Code MV</p>
+      <p class="start-sub">GUrbane &middot; Three.js Kinetic Code MV</p>
       <button id="btn-start" class="btn-start" type="button">
         <span>&#9654;</span> BẮT ĐẦU
       </button>
@@ -56,7 +65,7 @@
     </div>
   </section>
 
-  <!-- Ending replay overlay -->
+  <!-- End replay overlay -->
   <section id="end-screen" class="start-screen hidden" aria-label="Kết thúc">
     <div class="start-card">
       <p class="start-kicker">// EOF · ký_ức.length === ∞</p>
@@ -71,6 +80,6 @@
   <audio id="audio" src="audio.m4a" preload="auto"></audio>
 
   <script src="lyrics.js"></script>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -8,14 +8,14 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #060a14;
+  background: #040814;
   color: #f5f1ec;
   font-family: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
-#stage {
+#stage, #overlay {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -23,41 +23,56 @@ html, body {
   display: block;
 }
 
+#overlay {
+  pointer-events: none;
+  z-index: 4;
+}
+
 /* Tilted glassmorphism IDE card */
 .code-card {
   position: fixed;
-  left: clamp(18px, 6vw, 72px);
-  top: clamp(24px, 14vh, 130px);
-  width: min(500px, calc(100vw - 36px));
+  left: clamp(18px, 5vw, 68px);
+  top: clamp(24px, 11vh, 110px);
+  width: min(460px, calc(100vw - 36px));
   padding: 14px 18px 16px;
   border-radius: 14px;
-  border: 1px solid rgba(110, 190, 255, 0.28);
-  background: rgba(7, 15, 32, 0.62);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55), 0 0 32px rgba(56, 189, 248, 0.14);
-  transform: perspective(900px) rotateY(9deg) rotateX(2deg) translateY(16px);
+  border: 1px solid rgba(110, 190, 255, 0.3);
+  background: rgba(5, 11, 26, 0.64);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 36px rgba(56, 189, 248, 0.16);
+  transform: perspective(900px) rotateY(10deg) rotateX(3deg) translateY(16px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.55s ease, transform 0.65s ease;
+  transition: opacity 0.5s ease, transform 0.6s ease;
   z-index: 6;
+}
+
+.code-card.right {
+  left: auto;
+  right: clamp(18px, 5vw, 68px);
+  transform: perspective(900px) rotateY(-10deg) rotateX(3deg) translateY(16px);
 }
 
 .code-card.visible {
   opacity: 1;
-  transform: perspective(900px) rotateY(8deg) rotateX(2deg) translateY(0);
+  transform: perspective(900px) rotateY(9deg) rotateX(2deg) translateY(0);
+}
+
+.code-card.right.visible {
+  transform: perspective(900px) rotateY(-9deg) rotateX(2deg) translateY(0);
 }
 
 .code-card.glitch {
-  border-color: rgba(239, 68, 68, 0.72);
-  box-shadow: -3px 0 0 rgba(255, 45, 85, 0.55), 3px 0 0 rgba(34, 211, 238, 0.55), 0 18px 50px rgba(239, 68, 68, 0.22);
-  animation: jitter 0.16s infinite steps(2);
+  border-color: rgba(244, 63, 94, 0.78);
+  box-shadow: -3px 0 0 rgba(244, 63, 94, 0.6), 3px 0 0 rgba(56, 189, 248, 0.6), 0 18px 50px rgba(244, 63, 94, 0.28);
+  animation: jitter 0.14s infinite steps(2);
 }
 
 @keyframes jitter {
-  0% { transform: perspective(900px) rotateY(8deg) translate(-2px, 1px); }
-  50% { transform: perspective(900px) rotateY(8deg) translate(2px, -1px); }
-  100% { transform: perspective(900px) rotateY(8deg) translate(-1px, 0); }
+  0% { transform: perspective(900px) rotateY(9deg) translate(-2px, 1px); }
+  50% { transform: perspective(900px) rotateY(9deg) translate(2px, -1px); }
+  100% { transform: perspective(900px) rotateY(9deg) translate(-1px, 0); }
 }
 
 .code-dots {
@@ -80,12 +95,12 @@ html, body {
   margin-left: 8px;
   font-family: "JetBrains Mono", monospace;
   font-size: 11px;
-  color: rgba(186, 215, 255, 0.65);
+  color: rgba(186, 215, 255, 0.68);
 }
 
 .code-body {
   font-family: "JetBrains Mono", monospace;
-  font-size: clamp(11.5px, 1.35vw, 13.5px);
+  font-size: clamp(11.5px, 1.3vw, 13.5px);
   line-height: 1.65;
   white-space: pre-wrap;
   color: #e2ecf8;
@@ -97,7 +112,6 @@ html, body {
 .tok-kw { color: #f472b6; font-weight: 600; }
 .tok-str { color: #fde047; }
 .tok-fn { color: #38bdf8; }
-.tok-num { color: #fb923c; }
 .tok-cur {
   display: inline-block;
   width: 7px;
@@ -120,8 +134,8 @@ html, body {
   font-size: 12px;
   font-weight: 600;
   color: #fee2e2;
-  background: rgba(185, 28, 28, 0.72);
-  border: 1px solid rgba(248, 113, 113, 0.75);
+  background: rgba(185, 28, 28, 0.78);
+  border: 1px solid rgba(248, 113, 113, 0.8);
   opacity: 0;
   transform: translateY(4px);
   transition: opacity 0.25s ease, transform 0.25s ease;
@@ -144,12 +158,12 @@ html, body {
   gap: 10px;
   padding: 7px 14px;
   border-radius: 999px;
-  background: rgba(7, 12, 24, 0.56);
+  background: rgba(5, 10, 22, 0.58);
   border: 1px solid rgba(255, 255, 255, 0.12);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   z-index: 10;
-  opacity: 0.28;
+  opacity: 0.26;
   transition: opacity 0.3s ease;
 }
 
@@ -172,16 +186,9 @@ body.paused .hud {
   transition: background 0.2s, transform 0.15s;
 }
 
-.hud-btn:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-.hud-btn:active {
-  transform: scale(0.92);
-}
-
-.hud-btn svg[hidden] {
-  display: none !important;
-}
+.hud-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.hud-btn:active { transform: scale(0.92); }
+.hud-btn svg[hidden] { display: none !important; }
 
 .hud-time {
   font-family: "JetBrains Mono", monospace;
@@ -225,7 +232,7 @@ body.paused .hud {
   inset: 0;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle at 50% 45%, rgba(16, 33, 66, 0.72), rgba(4, 8, 18, 0.94));
+  background: radial-gradient(circle at 50% 45%, rgba(16, 33, 66, 0.7), rgba(3, 6, 15, 0.94));
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   z-index: 20;
@@ -243,8 +250,8 @@ body.paused .hud {
   padding: 40px 48px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(9, 16, 34, 0.64);
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65), 0 0 50px rgba(56, 189, 248, 0.12);
+  background: rgba(7, 14, 30, 0.68);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.7), 0 0 60px rgba(56, 189, 248, 0.15);
   max-width: calc(100vw - 32px);
 }
 
@@ -257,12 +264,12 @@ body.paused .hud {
 }
 
 .start-title {
-  font-size: clamp(40px, 9vw, 82px);
+  font-size: clamp(40px, 9vw, 84px);
   font-weight: 900;
   letter-spacing: 0.14em;
   line-height: 1.05;
   color: #ffffff;
-  text-shadow: 0 0 28px rgba(56, 189, 248, 0.48), 0 0 60px rgba(251, 191, 36, 0.25);
+  text-shadow: 0 0 28px rgba(56, 189, 248, 0.55), 0 0 64px rgba(251, 191, 36, 0.28);
 }
 
 .start-sub {
@@ -294,12 +301,10 @@ body.paused .hud {
 
 .btn-start:hover {
   transform: translateY(-2px) scale(1.03);
-  box-shadow: 0 14px 40px rgba(251, 146, 60, 0.6);
+  box-shadow: 0 14px 40px rgba(251, 146, 60, 0.65);
 }
 
-.btn-start:active {
-  transform: scale(0.97);
-}
+.btn-start:active { transform: scale(0.97); }
 
 .start-hint {
   margin-top: 16px;
@@ -308,16 +313,15 @@ body.paused .hud {
 }
 
 @media (max-width: 640px) {
-  .code-card {
-    top: 22px;
+  .code-card, .code-card.right {
+    top: 18px;
     left: 16px;
+    right: auto;
     width: calc(100vw - 32px);
     transform: translateY(10px);
   }
-  .code-card.visible {
+  .code-card.visible, .code-card.right.visible {
     transform: translateY(0);
   }
-  .start-card {
-    padding: 32px 24px;
-  }
+  .start-card { padding: 32px 24px; }
 }
