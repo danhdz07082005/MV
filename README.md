@@ -1,12 +1,14 @@
-# Thành Đô — 3D Kinetic Code MV (Director's Cut)
+# Thành Đô — 3D Soft Clay Diorama MV
 
-Web MV 3D tương tác cho ca khúc **Thành Đô (GUrbane)** — xây dựng bằng **Three.js (WebGL + `UnrealBloomPass` + GLSL Shaders)** và Web Audio API, thuần static ES Modules không cần build step.
+Web MV 3D phong cách **đồ họa đất sét mịn (Soft Claymation / Diorama)** cho ca khúc **Thành Đô (GUrbane)** — dựng bằng Three.js (`MeshStandardMaterial` mờ mịn, ánh sáng studio `RoomEnvironment`, bóng đổ mềm `PCFSoftShadowMap`, `RoundedBoxGeometry`) + Web Audio API, không cần build step.
 
 ## Điểm nổi bật
-- **15 cú cắt cảnh 3D điện ảnh** chuyển góc máy đúng nhịp bài hát (không còn kiểu ghép nền 2D + chạy chữ karaoke).
-- **1 hệ 4.400 hạt ký tự GPU morphing** (`e, m, a, n, h, 0, 1, *, +`) biến hình mượt giữa: Phố Bokeh → Mắt ký ức 3D → Trái tim 3D nứt vỡ → Bão hạt 360° → Cầu vồng 5 dải màu 3D tan thành đom đóm → Trái tim vàng hàn gắn.
-- **Chữ 3D Diegetic** (Hi-DPI `CanvasTexture` + shader tách màu RGB / uốn cong trụ / phản chiếu sóng nước / cổng chữ dọc phố) + thẻ code kính mờ nghiêng.
+- **6 tiểu cảnh đất sét 3D bo tròn mịn**, chuyển góc máy lướt êm (không rung lắc, không hiệu ứng rối mắt):
+  1. **Đảo Thành Đô đất sét** (nhà bo góc cửa sổ ấm, tháp cổ 3 tầng mái đất nung, cây đất sét, mây bông, mưa giọt đất sét).
+  2. **Trái tim đất sét 3D nặn 2 nửa thật** (khép kín ở mở đầu, tách đôi lộ lõi vàng ấm ở Hook 2, hàn gắn thành tim vàng ở Outro).
+  3. **Ô đất sét vàng dưới mưa** trên vũng nước gợn vòng kèm đèn lồng nhỏ ấm áp.
+  4. **Đèn lồng đất sét bay** quanh mặt trăng & mây.
+  5. **Ống nhịp tim ECG đất sét** tối giản (`72 BPM` → `00 BPM`).
+  6. **Cầu vồng đất sét 5 màu pastel & mây trắng** ở Bridge.
+- Chữ kinetic tối giản, sắc nét ở vùng an toàn phía trên.
 - Phím tắt: `Space` (phát/tạm dừng), `M` (tắt/bật tiếng), `F` (toàn màn hình).
-
-## Xem trực tuyến
-Mở GitHub Pages sau khi bật **Settings → Pages → Source: GitHub Actions**.
